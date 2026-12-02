@@ -41,6 +41,11 @@ function cost(value: number | null) {
 function words(key: string) {
   return key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[._-]+/g, ' ').toLowerCase();
 }
+function usageLabel([unit, n]: [string, number]) {
+  const label = words(unit);
+  const noun = n === 1 ? label.replace(/\b(token|request|element|message|segment|verification|email)s$/, '$1') : label;
+  return `${count.format(n)} ${noun}`;
+}
 function monthName(month: string) {
   return new Date(`${month}-15T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'America/Phoenix' });
 }
@@ -75,7 +80,7 @@ export function CostReport({ report }: { report: MonthlyReport }) {
           <div className="min-w-0">
             <h3 className="font-bold text-slate-800 first-letter:uppercase">{operations[row.operation] || words(row.operation)}</h3>
             {row.model && <p className="break-all text-xs text-slate-600">{row.model}</p>}
-            {Object.keys(row.units).length > 0 && <p className="mt-1 text-xs text-slate-500">{Object.entries(row.units).map(([unit, n]) => `${count.format(n)} ${words(unit)}`).join(' · ')}</p>}
+            {Object.keys(row.units).length > 0 && <p className="mt-1 text-xs text-slate-500">{Object.entries(row.units).map(usageLabel).join(' · ')}</p>}
           </div>
           <dl className="grid grid-cols-4 gap-2 text-xs text-slate-600">
             {[

@@ -48,10 +48,11 @@ test('the API cost report is available only to a named Master Admin',()=>{
 test('the cost report displays provider groups and keeps unknown charges distinct from zero',async()=>{
  const {CostReport}=await load('ApiCostsPage.tsx',{'./DashboardContext':{},'../lib/api':{},'./ui':ui});
  const totals={calls:3,estimatedUsd:0.000019,actualUsd:null,unpricedCalls:2};
- const row={provider:'openai',operation:'interpret',model:'test-model',units:{inputTokens:150},calls:1,estimatedUsd:0.000019,actualUsd:null,unpricedCalls:0};
+ const row={provider:'openai',operation:'interpret',model:'test-model',units:{inputTokens:150,outputTokens:1},calls:1,estimatedUsd:0.000019,actualUsd:null,unpricedCalls:0};
  const render=rows=>renderToStaticMarkup(React.createElement(CostReport,{report:{month:'2026-12',rows,totals}}));
  const html=render([row,{...row,provider:'twilio',operation:'sms',model:null,units:{messages:2},estimatedUsd:null,actualUsd:0,calls:2,unpricedCalls:2}]);
  assert.match(html,/OpenAI/); assert.match(html,/Twilio/); assert.match(html,/150 input tokens/);
+ assert.match(html,/1 output token</);
  assert.match(html,/\$0\.000019/); assert.match(html,/\$0\.00</); assert.match(html,/>—</);
  assert.match(render([]),/No API usage was recorded for December 2026/);
 });
