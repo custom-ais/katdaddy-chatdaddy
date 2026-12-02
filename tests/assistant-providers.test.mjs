@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAssistant } from '../server/assistant.mjs';
+import { assistantUsage } from '../server/assistant-usage.mjs';
 import { initialSession } from '../shared/conversation.mjs';
 import { DEFAULT_CONFIG } from '../shared/domain.mjs';
 
@@ -77,4 +78,67 @@ test('concurrent provider selection never changes another request or leaks keys 
     else assert.equal(init.headers.Authorization, undefined);
   }
   assert.equal(seen.filter(x => x.url.includes('openai.com')).length, 2);
+});
+
+test('OpenAI meters billed refusals before parsing, discounts cached tokens and counts reasoning once', async () => {
+  const events = [];
+  const a = createAssistant({
+    env: { OPENAI_API_KEY: 'fake' }, recordUsage: (event) => events.push(event),
+    fetchImpl: async () => Response.json({
+      model: 'gpt-4.1-mini-2025-04-14', choices: [{ message: { refusal: 'private text' } }],
+      usage: { prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 200 },
+        completion_tokens: 100, completion_tokens_details: { reasoning_tokens: 10 }, total_tokens: 1100 },
+    }),
+  });
+  await assert.rejects(a.forProvider('openai').speak({ ...args(), next: 'What is your name?' }), { code: 'AI_PROVIDER_FAILED' });
+  assert.deepEqual(events, [{ provider: 'openai', operation: 'speak', model: 'gpt-4.1-mini-2025-04-14',
+    units: { inputTokens: 1000, cachedInputTokens: 200, outputTokens: 100, reasoningTokens: 10, totalTokens: 1100 },
+    estimatedUsd: 0.0005 }]);
+});
+
+test('Gemini option retries meter only successful requests, including thinking and cached tokens', async () => {
+  const events = [];
+  let attempts = 0;
+  const a = createAssistant({
+    env: { GEMINI_API_KEY: 'fake' }, recordUsage: (event) => events.push(event),
+    fetchImpl: async () => ++attempts === 1 ? Response.json({ error: { message: 'unsupported schema' } }, { status: 400 })
+      : Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(output) }] } }],
+        usageMetadata: { promptTokenCount: 1000, cachedContentTokenCount: 200, candidatesTokenCount: 90, thoughtsTokenCount: 10, totalTokenCount: 1100 } }),
+  });
+  const r = await a.interpret(args());
+  assert.equal(r.command, 'START_CLEANING');
+  assert.equal(attempts, 2);
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0].units, { inputTokens: 1000, cachedInputTokens: 200, outputTokens: 100, reasoningTokens: 10, totalTokens: 1100 });
+  assert.deepEqual([events[0].provider, events[0].operation, events[0].model], ['gemini', 'interpret', 'gemini-3.8-flash']);
+  const metadata = { usageMetadata: { promptTokenCount: 1000, cachedContentTokenCount: 200, candidatesTokenCount: 90, thoughtsTokenCount: 10 } };
+  const costAt = (at) => assistantUsage('gemini', 'interpret', 'gemini-3.8-flash', metadata, at).estimatedUsd;
+  assert.equal(costAt(Date.UTC(2026, 11, 31, 23, 59, 59)), 0.00099);
+  assert.equal(costAt(Date.UTC(2027, 0, 1)), 0.00198);
+  assert.equal(events[0].estimatedUsd, costAt(Date.now()));
+});
+
+test('successful requests with missing usage or unknown prices remain visible as unpriced', async () => {
+  const events = [];
+  const responses = [
+    new Response('incomplete JSON'),
+    Response.json({ usage: { total_tokens: 25 } }),
+    Response.json({ model: 'gpt-custom', usage: { prompt_tokens: 8, completion_tokens: 4 } }),
+    Response.json({ usage: { prompt_tokens: 8, completion_tokens: 4 }, service_tier: 'priority' }),
+    new Response('rejected', { status: 429 }),
+  ];
+  const a = createAssistant({ env: { OPENAI_API_KEY: 'fake' }, recordUsage: (event) => events.push(event), fetchImpl: async () => responses.shift() });
+  while (responses.length) await assert.rejects(a.forProvider('openai').interpret(args()), { code: 'AI_PROVIDER_FAILED' });
+  assert.deepEqual(events.map((e) => e.estimatedUsd), [null, null, null, null]);
+  assert.deepEqual(events.map((e) => e.units), [{}, { totalTokens: 25 }, { inputTokens: 8, outputTokens: 4 }, { inputTokens: 8, outputTokens: 4 }]);
+  assert.equal(events[2].model, 'gpt-custom');
+});
+
+test('usage recording cannot interrupt a completed call, and local generators do not incur usage', async () => {
+  let calls = 0;
+  const recordUsage = async () => { calls++; throw Error('database unavailable'); };
+  const a = createAssistant({ env: { OPENAI_API_KEY: 'fake' }, recordUsage, fetchImpl: async () => completion(), generate: async () => output });
+  assert.equal((await a.forProvider('openai').interpret(args())).command, 'START_CLEANING');
+  assert.equal((await a.forProvider('gemini').interpret(args())).command, 'START_CLEANING');
+  assert.equal(calls, 1);
 });

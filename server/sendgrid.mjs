@@ -1,9 +1,10 @@
 // Server-only ordinary appointment email. Twilio Verify's OTP template is separate.
 // Provider selection and current tenant switches belong to app/runtime.
+import { reportProviderUsage } from './provider-usage.mjs';
 const mailbox = value => typeof value === 'string' && value.length <= 254 && /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?\.[a-zA-Z]{2,}$/.test(value);
 const failure = (code, message, uncertain = false) => Object.assign(new Error(message), { code, uncertain });
 
-export function createSendGrid({ env = process.env, fetchImpl = fetch } = {}) {
+export function createSendGrid({ env = process.env, fetchImpl = fetch, recordUsage } = {}) {
   const key = String(env.SENDGRID_API_KEY || '').trim();
   const from = String(env.SENDGRID_FROM_EMAIL || '').trim();
   const name = String(env.SENDGRID_FROM_NAME || '').trim();
@@ -40,6 +41,9 @@ export function createSendGrid({ env = process.env, fetchImpl = fetch } = {}) {
       const candidate = response.headers?.get('x-message-id');
       if (typeof candidate === 'string' && /^[A-Za-z0-9._-]{1,256}$/.test(candidate) && !candidate.includes(key)) messageId = candidate;
     } catch { /* Accepted delivery is not undone by missing tracking metadata. */ }
+    // The API accepts one recipient per request here. Subscription and overage
+    // charges are determined by the account's plan and are absent from this response.
+    await reportProviderUsage(recordUsage, 'sendgrid', 'email', { requests: 1, emails: 1 });
     return { messageId, status: 'accepted' };
   }
   return { configured, sendEmail };

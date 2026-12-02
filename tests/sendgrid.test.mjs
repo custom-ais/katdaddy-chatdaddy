@@ -12,8 +12,8 @@ test('requires explicit verified sender attestation and valid server configurati
   }
 });
 test('sends fixed endpoint with ordered text/html content and records accepted, never delivered', async () => {
-  const seen = [];
-  const p = createSendGrid({ env, fetchImpl: async (url, init) => { seen.push({ url, init }); return new Response(null, { status: 202, headers: { 'x-message-id': 'mock-message_123' } }); } });
+  const seen = [], usage = [];
+  const p = createSendGrid({ env, recordUsage: event => usage.push(event), fetchImpl: async (url, init) => { seen.push({ url, init }); return new Response(null, { status: 202, headers: { 'x-message-id': 'mock-message_123' } }); } });
   assert.deepEqual(await p.sendEmail('customer@example.com', message), { messageId: 'mock-message_123', status: 'accepted' });
   const { url, init } = seen[0];
   assert.equal(url, 'https://api.sendgrid.com/v3/mail/send'); assert.equal(init.redirect, 'error');
@@ -23,6 +23,13 @@ test('sends fixed endpoint with ordered text/html content and records accepted, 
   assert.deepEqual(body.from, { email: 'office@example.com', name: 'Test Office' });
   assert.deepEqual(body.content.map(c => c.type), ['text/plain', 'text/html']);
   assert.equal(body.template_id, undefined); assert.ok(!init.body.includes(env.SENDGRID_API_KEY));
+  assert.deepEqual(usage, [{ provider: 'sendgrid', operation: 'email', units: { requests: 1, emails: 1 }, estimatedUsd: null }]);
+});
+test('a usage write failure does not retry or undo an accepted email', async () => {
+  let sends = 0;
+  const p = createSendGrid({ env, fetchImpl: async () => { sends++; return new Response(null, { status: 202 }); }, recordUsage: async () => { throw new Error('store unavailable'); } });
+  assert.equal((await p.sendEmail('customer@example.com', message)).status, 'accepted');
+  assert.equal(sends, 1);
 });
 test('invalid recipient, subject or bodies never call provider', async () => {
   const p = createSendGrid({ env, fetchImpl: () => { throw Error('must not call'); } });

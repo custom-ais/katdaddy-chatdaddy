@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createIntegrationStatus } from "./integration-status.mjs";
+import { reportProviderUsage } from "./provider-usage.mjs";
 // Geocoding + drive times.
 // With GOOGLE_MAPS_API_KEY: Google Geocoding API + Routes API (real road drive times).
 // Without it: US Census geocoder (free); drive feasibility stays unknown.
@@ -9,6 +10,11 @@ import { createIntegrationStatus } from "./integration-status.mjs";
 
 const GEOCODE_TTL = 60 * 60 * 24 * 90;
 const DRIVE_TTL = 5 * 60; // Road measurements expire quickly; final checks bypass cache.
+// Global USD list prices, checked 2026-12-02. These estimates use the first paid
+// tier before free usage, volume discounts or contract pricing.
+// https://developers.google.com/maps/billing-and-pricing/pricing
+const GEOCODING_USD_PER_REQUEST = 5 / 1000;
+const ROUTE_MATRIX_ESSENTIALS_USD_PER_ELEMENT = 5 / 1000;
 
 export function normalizeAddress(text) {
   return String(text || "").toLowerCase().replace(/[.,#]/g, " ").replace(/\s+/g, " ").trim();
@@ -58,7 +64,7 @@ export function googleFix(err, httpStatus, api) {
   return "";
 }
 
-export function createGeo({ cache, googleKey = process.env.GOOGLE_MAPS_API_KEY || "", fetchImpl = fetch, clock = () => Date.now() } = {}) {
+export function createGeo({ cache, googleKey = process.env.GOOGLE_MAPS_API_KEY || "", fetchImpl = fetch, clock = () => Date.now(), recordUsage } = {}) {
   const routeRevision = createHash('sha256').update(`google-road-measured-v2:${googleKey}`).digest('hex');
   const validPoint = p => p && Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180;
   const cacheKey = (kind, from, to) => `${kind}:${routeRevision}:${pointKey(from)}>${pointKey(to)}`;
@@ -93,6 +99,11 @@ export function createGeo({ cache, googleKey = process.env.GOOGLE_MAPS_API_KEY |
   async function geocodeGoogle(address) {
     const params = new URLSearchParams({ address, components: "country:US", key: googleKey });
     const { response, json } = await getJson(`https://maps.googleapis.com/maps/api/geocode/json?${params}`, "Google address lookup");
+    // ZERO_RESULTS is billable even when reported as HTTP 4xx.
+    // https://developers.google.com/maps/reporting-and-monitoring/reporting
+    if ((response.ok && json.status === "OK") || json.status === "ZERO_RESULTS") {
+      await reportProviderUsage(recordUsage, "google", "geocode", { requests: 1 }, GEOCODING_USD_PER_REQUEST);
+    }
     if (!response.ok) throw new Error(`Google address lookup returned ${response.status}`);
     if (json.status === "ZERO_RESULTS") return null;
     // e.g. REQUEST_DENIED when the Geocoding API isn't enabled or the key only allows websites.
@@ -179,8 +190,8 @@ export function createGeo({ cache, googleKey = process.env.GOOGLE_MAPS_API_KEY |
   }
 
   // ---- address suggestions while the customer types (Google Places API (New)) ---------------
-  // One session token per address entry: the typing requests and the final Place Details call
-  // are billed together as one session.
+  // One token per address entry. Count successful requests separately; the session's
+  // termination and SKU affect how Google bills autocomplete.
   const placesError = async (response, json, label) => {
     const err = googleErrorOf(json);
     const reason = err ? `${err.status || response.status}${err.message ? ` (${err.message})` : ""}` : response.status;
@@ -205,6 +216,7 @@ export function createGeo({ cache, googleKey = process.env.GOOGLE_MAPS_API_KEY |
     });
     const json = await response.json().catch(() => null);
     if (!response.ok || !json) throw await placesError(response, json, "Google address suggestions");
+    await reportProviderUsage(recordUsage, "google", "autocomplete", { requests: 1 });
     return (json.suggestions || []).map((x) => x.placePrediction).filter((p) => p?.placeId).slice(0, 5).map((p) => ({
       id: p.placeId,
       main: p.structuredFormat?.mainText?.text || p.text?.text || "",
@@ -222,6 +234,7 @@ export function createGeo({ cache, googleKey = process.env.GOOGLE_MAPS_API_KEY |
     });
     const json = await response.json().catch(() => null);
     if (!response.ok || !json) throw await placesError(response, json, "Google address details");
+    await reportProviderUsage(recordUsage, "google", "place_details", { requests: 1 });
     const part = (type, short = false) => {
       const hit = (json.addressComponents || []).find((c) => c.types?.includes(type));
       return hit ? (short ? hit.shortText : hit.longText) || "" : "";
@@ -277,6 +290,10 @@ export function createGeo({ cache, googleKey = process.env.GOOGLE_MAPS_API_KEY |
     // Errors come back as { error } or, because the matrix streams, as [{ error }].
     if (!response.ok || !Array.isArray(json) || googleErrorOf(json)) throw await placesError(response, json, "Google Routes (drive distance)");
     if (json.some(el => el.status?.code)) throw new Error("Google Routes returned an operation error.");
+    // Each successful matrix request above sends one origin and N destinations with
+    // TRAFFIC_UNAWARE and no advanced routing features (Compute Route Matrix Essentials).
+    const elements = destinations.length;
+    await reportProviderUsage(recordUsage, "google", "route_matrix", { requests: 1, elements }, elements * ROUTE_MATRIX_ESSENTIALS_USD_PER_ELEMENT);
     // Proto3 JSON omits zero values, so a missing index means 0.
     return json.map((el) => ({
       d: el.destinationIndex ?? 0,

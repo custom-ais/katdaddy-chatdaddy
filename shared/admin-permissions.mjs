@@ -36,6 +36,7 @@ export function canViewSettings(principal, page) {
   return hasPermission(principal, SETTINGS_PERMISSIONS[page]);
 }
 export function canViewTab(principal, tab) {
+  if (tab === 'api-costs') return isMaster(principal);
   const permission = TAB_PERMISSIONS[tab];
   if (tab === 'activity' || tab === 'analytics') return hasPermission(principal,`${tab}.view`) && hasPermission(principal,'finance.view');
   if (tab === 'settings') return Object.keys(SETTINGS_PERMISSIONS).some(page => canViewSettings(principal,page));

@@ -1713,6 +1713,9 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         if (method === 'POST' && /^\/api\/admin\/invitations\/[^/]+\/revoke$/.test(pathname)) {
           return send(200, await adminAuth.revokeInvite(req.adminPrincipal, decodeURIComponent(pathname.split('/')[4])));
         }
+        if (method === 'GET' && pathname === '/api/admin/api-costs') {
+          return send(200, await store.apiCostsForMonth(url.searchParams.get('month') ?? undefined));
+        }
         if (method === "POST" && pathname === "/api/admin/booking-report/test") {
           await rate(req, "booking-report-test", 5, 600_000);
           const to = bookingReportTo();

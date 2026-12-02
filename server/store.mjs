@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { DEFAULT_CONFIG, INITIAL_FAQS, INITIAL_TECHNICIANS, withConfigDefaults } from "../shared/domain.mjs";
 import { refreshFaqs } from "../shared/faqs.mjs";
 import { safeDetails } from "./activity.mjs";
+import { apiCostLedger } from "./api-costs.mjs";
 
 const num = (v) => (v == null ? null : Number(v));
 const json = (v) => JSON.stringify(v ?? null);
@@ -17,6 +18,7 @@ export function createStore(db, { clock = Date.now } = {}) {
   const store = {
     db,
     clock,
+    ...apiCostLedger(db, clock),
 
     /** Seed default settings once per cold start. */
     async init() {

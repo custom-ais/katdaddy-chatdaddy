@@ -1,6 +1,7 @@
 // Server-only Twilio transport. Verify email uses the mailer attached to the
 // Verify Service; it does not send booking-confirmation emails.
 // Application/session guards and explicit provider selection belong to app.mjs.
+import { reportProviderUsage } from "./provider-usage.mjs";
 const isSid = (value, prefix) => typeof value === "string" && new RegExp(`^${prefix}[a-fA-F0-9]{32}$`).test(value);
 const phone = (value) => typeof value === "string" && /^\+[1-9]\d{7,14}$/.test(value);
 const email = (value) => typeof value === "string" && value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
@@ -13,7 +14,7 @@ const error = (code, message) => Object.assign(new Error(message), { code });
  */
 export const VIRTUAL_PHONE = "+18777804236";
 
-export function createTwilio({ env = process.env, fetchImpl = fetch } = {}) {
+export function createTwilio({ env = process.env, fetchImpl = fetch, recordUsage } = {}) {
   const account = String(env.TWILIO_ACCOUNT_SID || "").trim();
   const key = String(env.TWILIO_API_KEY_SID || "").trim();
   const secret = String(env.TWILIO_API_KEY_SECRET || "").trim();
@@ -53,6 +54,8 @@ export function createTwilio({ env = process.env, fetchImpl = fetch } = {}) {
     if (!(channel === "sms" ? phone(to) : channel === "email" && email(to))) throw error("INVALID_VERIFICATION_DESTINATION", "Choose a valid SMS number or email address.");
     const result = await post(`https://verify.twilio.com/v2/Services/${service}/Verifications`, { To: to, Channel: channel });
     if (!isSid(result.sid, "VE") || result.status !== "pending") throw error("TWILIO_BAD_RESPONSE", "The verification request was not accepted.");
+    // Verify charges can combine channel, carrier and successful-verification fees.
+    await reportProviderUsage(recordUsage, "twilio", `verify_${channel}`, { requests: 1 });
     return { sid: result.sid, status: result.status };
   }
 
@@ -61,6 +64,7 @@ export function createTwilio({ env = process.env, fetchImpl = fetch } = {}) {
     if (!isSid(sid, "VE") || typeof code !== "string" || !/^\d{4,10}$/.test(code)) throw error("INVALID_VERIFICATION_CODE", "Enter the verification code you received.");
     const result = await post(`https://verify.twilio.com/v2/Services/${service}/VerificationCheck`, { VerificationSid: sid, Code: code });
     if (result.sid !== sid || !["pending", "approved", "canceled", "expired", "failed", "max_attempts_reached", "deleted"].includes(result.status)) throw error("TWILIO_BAD_RESPONSE", "The messaging provider returned an invalid response.");
+    await reportProviderUsage(recordUsage, "twilio", "verify_check", { requests: 1, verifications: result.status === "approved" ? 1 : 0 });
     return { sid, status: result.status };
   }
 
@@ -70,6 +74,16 @@ export function createTwilio({ env = process.env, fetchImpl = fetch } = {}) {
     const body = virtualPhone ? `[Test for •••-${to.slice(-4)}] ${message}`.slice(0, 1600) : message;
     const result = await post(`https://api.twilio.com/2010-04-01/Accounts/${account}/Messages.json`, { To: virtualPhone ? VIRTUAL_PHONE : to, MessagingServiceSid: messaging, Body: body }, beforeSend);
     if (!isSid(result.sid, "SM") || !["accepted", "queued", "sending", "sent", "delivered"].includes(result.status)) throw error("TWILIO_BAD_RESPONSE", "The SMS request was not accepted.");
+    // A messaging-service send commonly returns price=null and num_segments="0"
+    // until the sender is assigned. Record only values Twilio has actually supplied.
+    // https://www.twilio.com/docs/messaging/api/message-resource
+    const units = { requests: 1, messages: 1 };
+    const segments = Number(result.num_segments);
+    if (Number.isSafeInteger(segments) && segments > 0) units.segments = segments;
+    const price = Number(result.price);
+    const pricedInUsd = String(result.price_unit).toUpperCase() === "USD" &&
+      /^-?\d+(?:\.\d+)?$/.test(String(result.price)) && Number.isFinite(price);
+    await reportProviderUsage(recordUsage, "twilio", "sms", units, null, pricedInUsd ? Math.abs(price) : undefined);
     return { messageId: result.sid, status: result.status };
   }
 

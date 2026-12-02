@@ -14,6 +14,7 @@ import { officePhone } from "../shared/conversation.mjs";
 import { QUESTIONS, FACT_VALUES, SYMPTOMS, WELCOME, SAVINGS_AVERAGES, savingsEstimate } from "../shared/conversation.mjs";
 import { bundleAssessmentCents, money, serviceQuote } from "../shared/domain.mjs";
 import { startTimesSummary } from "../shared/tech-schedule.mjs";
+import { assistantUsage } from "./assistant-usage.mjs";
 
 const ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
 
@@ -265,11 +266,21 @@ function parseJson(text) {
   return JSON.parse(raw.slice(start, end + 1));
 }
 
-export function createAssistant({ env = process.env, fetchImpl = globalThis.fetch, timeoutMs = 9000, voiceTimeoutMs = 6000, generate } = {}) {
+export function createAssistant({ env = process.env, fetchImpl = globalThis.fetch, timeoutMs = 9000, voiceTimeoutMs = 6000, generate, recordUsage } = {}) {
   const key = env.GEMINI_API_KEY || "";
   const model = env.GEMINI_MODEL || "gemini-3.8-flash";
   const openaiKey = env.OPENAI_API_KEY || "";
   const openaiModel = env.OPENAI_MODEL || "gpt-4.1-mini";
+
+  async function recordCompletion(provider, jsonSchema, requestedModel, data) {
+    if (!recordUsage) return;
+    try {
+      await recordUsage(assistantUsage(provider, jsonSchema === voiceSchema ? "speak" : "interpret", requestedModel, data));
+    } catch {
+      // A metering outage must not retry a paid request or interrupt the customer's chat.
+      console.warn("[assistant] Could not record provider usage.");
+    }
+  }
 
   async function callGemini(system, prompt, jsonSchema = schema, limitMs = timeoutMs) {
     let useSchema = true, useThinking = true;
@@ -293,6 +304,7 @@ export function createAssistant({ env = process.env, fetchImpl = globalThis.fetc
       });
       const data = await r.json().catch(() => ({}));
       if (r.ok) {
+        await recordCompletion("gemini", jsonSchema, model, data);
         const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
         return parseJson(text);
       }
@@ -332,7 +344,8 @@ export function createAssistant({ env = process.env, fetchImpl = globalThis.fetc
       signal: AbortSignal.timeout(limitMs),
     });
     if (!r.ok) throw new Error("OpenAI request failed.");
-    const data = await r.json();
+    const data = await r.json().catch(() => ({}));
+    await recordCompletion("openai", jsonSchema, openaiModel, data);
     const choice = data?.choices?.[0];
     if (choice?.finish_reason !== "stop" || choice?.message?.refusal || typeof choice?.message?.content !== "string") throw new Error("OpenAI did not return a complete interpretation.");
     return parseJson(choice.message.content);
