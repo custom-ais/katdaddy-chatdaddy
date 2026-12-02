@@ -3,8 +3,8 @@
 // Flow (Assistant Instructions & Rules Manual + Master Workflow Playbook, Oct 30 2026):
 //   four starting paths → one question per message, each reply opening with a short
 //   acknowledgment → recommendation with final calculated prices (base + gas / pedestal /
-//   stacked) → Transparent Pricing Promise → "Accept" → contact details in order
-//   (name → email → phone → SMS consent → address → notes, collected by the page)
+//   stacked) → package selection → service address and coverage → Transparent Pricing Promise
+//   → "Accept" → contact details (name → email → phone → SMS consent → notes, collected by the page)
 //   → phone verification → live Jobber times → final approval → booked in Jobber.
 //
 // Business rules (rulebook / saved September policy) that stay in force:
@@ -65,7 +65,7 @@ export const initialSession = () => ({
   explained: [],
   addOns: {},
   zip: "",
-  serviceAddress: null, // { street, city, zip, state, formatted } from the first question
+  serviceAddress: null, // collected when the customer chooses a service
   travelAccepted: false, // just outside the area: the customer chose to continue with the travel charge
   travelDeclined: false,
   contact: { name: "", phone: "", email: "", address: "", city: "", notes: "", smsConsent: false },
@@ -99,7 +99,7 @@ export const START_LABELS = Object.keys(START);
 export const GREETING = "👋 Hi! Welcome to Dryer Vent Squad West Valley! I'm your AI Booking & Diagnostic Assistant.\n\nHow can I help restore your dryer exhaust system today?";
 
 export const QUESTIONS = {
-  serviceAddress: { text: "Let's start by making sure your property is in our service area. Please enter the service address below.", options: [] },
+  serviceAddress: { text: "What's the street address for this service? Include the city or ZIP code so I can check coverage before we look at appointment times.", options: [] },
   zip: { text: "What's the five-digit ZIP code for the service address?", options: [] },
   hasDryer: { text: "Do you currently have a dryer installed at the location, or do you only need the exhaust duct line serviced?", options: ["Have Dryer Installed", "No Dryer Present (Duct Only)"] },
   recentService: { text: "Has your dryer been purchased or serviced in the last 90 days?", options: ["Yes", "No", "Not sure"] },
@@ -466,8 +466,12 @@ function learn(text, s) {
       s.pending = "otherDetail";
     };
     if (key === "zip" || key === "serviceAddress") {
-      const m = t.match(/\b(\d{5})\b/);
-      if (m) s.zip = m[1];
+      // A five-digit house number at the start of a street address isn't the ZIP.
+      const m = key === "zip" ? t.match(/\b(\d{5})\b/) : t.match(/\b(\d{5})(?:-\d{4})?(?:,? (?:usa|united states))?$/);
+      if (m) {
+        if (s.zip !== m[1]) s.travelAccepted = false;
+        s.zip = m[1];
+      }
       if (m && key === "serviceAddress" && /^\s*\d+\s+\S/.test(text)) {
         const [street, city = ""] = String(text).split(",").map((x) => x.trim());
         s.serviceAddress = { street, city: /^\d|\baz\b/i.test(city) ? "" : city, zip: m[1], state: "", formatted: String(text).trim() };
@@ -599,8 +603,7 @@ export function questionOrder(s) {
   if (s.intent === "cleaning") {
     const help = s.help;
     return [
-      "serviceAddress", // first: the address decides whether we can come
-      help && !s.package && "symptoms", // Help Me Choose then starts with performance (and stays on it with an assessment added)
+      help && !s.package && "symptoms", // Help Me Choose starts with performance
       "hasDryer",
       hasDryer(s) && "recentService",
       ...layout,
@@ -612,21 +615,22 @@ export function questionOrder(s) {
     ].filter(Boolean);
   }
   if (s.intent === "repair") {
-    return ["serviceAddress", !s.concernDescribed && "repairScope", ...layout, "power", "mount", "repairPerf", "concern"].filter(Boolean);
+    return [!s.concernDescribed && "repairScope", ...layout, "power", "mount", "repairPerf", "concern"].filter(Boolean);
   }
   if (s.intent === "emergency") {
     // Safety only: then BOB gives the office's number (see callOffice).
     return ["safeNow", "safetyCheck", s.dryerHot && "powerOff"].filter(Boolean);
   }
   // nest: what price and access depend on
-  return ["serviceAddress", "hasDryer", ...layout, hasDryer(s) && "power"].filter(Boolean);
+  return ["hasDryer", ...layout, hasDryer(s) && "power"].filter(Boolean);
 }
 
 const answered = (s, key) => {
   switch (key) {
     case "zip":
-    case "serviceAddress":
       return Boolean(s.zip);
+    case "serviceAddress":
+      return Boolean(s.zip && s.serviceAddress?.street);
     case "concern":
       return s.concernDescribed || s.concernSkipped;
     case "symptoms":
@@ -962,7 +966,7 @@ export function turn(text, current, config = DEFAULT_CONFIG, faqs = [], opts = {
         return `Thanks, ZIP ${s.zip}.`;
       case "serviceAddress":
         // Only good news is acknowledged here; "just outside" and "not served" have their own replies.
-        return areaFor(s.zip, config, s.serviceAddress?.state, s.serviceAddress?.drivingMiles, s.serviceAddress) === "in" ? inArea() : "";
+        return answered(s, key) && areaFor(s.zip, config, s.serviceAddress.state, s.serviceAddress.drivingMiles, s.serviceAddress) === "in" ? inArea() : "";
       case "hasDryer":
         return p.hasDryer === "No" ? "Got it, duct line service only." : "Understood.";
       case "recentService":
@@ -1298,12 +1302,6 @@ export function turn(text, current, config = DEFAULT_CONFIG, faqs = [], opts = {
   /** Where the booking stands: the next unanswered question, the offer, the details, or contact. */
   const next = (brief = false) => {
     if (!s.intent) return welcome();
-    if (s.zip) {
-      const area = areaFor(s.zip, config, s.serviceAddress?.state, s.serviceAddress?.drivingMiles, s.serviceAddress);
-      if (area === "unknown") return ask("serviceAddress");
-      if (area === "out") return outOfArea();
-      if (area === "travel" && !s.travelAccepted) return travelOffer();
-    }
     // An "Other" answer gets a short description before anything else.
     if (s.otherFor) {
       if (s.pending === "otherDetail") return ask("otherDetail");
@@ -1316,6 +1314,16 @@ export function turn(text, current, config = DEFAULT_CONFIG, faqs = [], opts = {
     }
     // An open half-off assessment offer needs a yes or no before anything else.
     if (s.stage === "bundle_offer" && s.offered && !s.bundleAccepted && !s.bundleDeclined) return bundleOffer();
+    const serviceChosen = Boolean(s.package || s.serviceAccepted);
+    // A volunteered ZIP can be saved during intake. Check it when answering the address
+    // question, or reuse a complete address when choosing another package.
+    if (s.zip && (s.pending === "serviceAddress" || (serviceChosen && s.serviceAddress?.street))) {
+      const area = areaFor(s.zip, config, s.serviceAddress?.state, s.serviceAddress?.drivingMiles, s.serviceAddress);
+      if (area === "unknown") return ask("serviceAddress");
+      if (area === "out") return outOfArea();
+      if (area === "travel" && !s.travelAccepted) return travelOffer();
+    }
+    if (serviceChosen && !answered(s, "serviceAddress")) return ask("serviceAddress");
     const missing = questionOrder(s).find((k) => !answered(s, k));
     if (missing) return ask(missing);
     s.pending = null;
@@ -1515,7 +1523,7 @@ export function turn(text, current, config = DEFAULT_CONFIG, faqs = [], opts = {
   if (s.stage === "out_of_area") {
     if (/^(?:check|try|use|enter) (?:a |another )?(?:different |new )?address$/.test(t)) {
       resetArea();
-      return next();
+      return ask("serviceAddress");
     }
     if (!opts.place) return outOfArea();
     resetArea(); // a new address typed straight in
@@ -1542,9 +1550,9 @@ export function turn(text, current, config = DEFAULT_CONFIG, faqs = [], opts = {
     const place = opts.place;
     if (place.routingUnavailable) return respond("I couldn’t verify the driving distance right now. Please try your full address again, or contact the office to check coverage.", []);
     if (place.found) {
+      if (s.serviceAddress?.street || s.zip !== place.zip) s.travelAccepted = false;
       s.zip = place.zip;
       s.serviceAddress = { street: place.street, city: place.city, zip: place.zip, state: place.state || "", formatted: place.formatted || "", drivingMiles: place.drivingMiles ?? null, lat: place.lat ?? null, lng: place.lng ?? null };
-      s.travelAccepted = false;
       s.travelDeclined = false;
       if (areaFor(s.zip, config, place.state, place.drivingMiles, place) === "in") ack = inArea();
       return next();
@@ -1556,8 +1564,9 @@ export function turn(text, current, config = DEFAULT_CONFIG, faqs = [], opts = {
 
   const pendingBefore = s.pending;
   learn(text, s);
+  if (pendingBefore === "serviceAddress" && /^\d{5}$/.test(t)) return next();
   const changed = (x) =>
-    [JSON.stringify(x?.property || {}), x?.zip || "", x?.concerns?.length || 0, Boolean(x?.concernSkipped), x?.symptomConflict?.tries || 0, x?.otherFor || "", x?.notes?.length || 0, x?.repairScope || "", x?.dryerHot, Boolean(x?.dryerOffConfirmed), Boolean(x?.concernDescribed)].join("|");
+    [JSON.stringify(x?.property || {}), x?.zip || "", x?.serviceAddress?.street || "", x?.concerns?.length || 0, Boolean(x?.concernSkipped), x?.symptomConflict?.tries || 0, x?.otherFor || "", x?.notes?.length || 0, x?.repairScope || "", x?.dryerHot, Boolean(x?.dryerOffConfirmed), Boolean(x?.concernDescribed)].join("|");
   if (changed(current) !== changed(s) && pendingBefore && !s.symptomConflict && !s.otherFor) ack = ackFor(pendingBefore);
   if (s.heatSign && Array.isArray(s.property.symptoms) && !s.property.symptoms.includes("overheat")) s.property.symptoms = [...s.property.symptoms, "overheat"];
   if (pendingBefore === "repairScope" && s.repairScope === "Bird / Pest Infestation") {

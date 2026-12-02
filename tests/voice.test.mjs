@@ -31,7 +31,7 @@ const step = (message, session, assistant) => chatTurn({ message, session, confi
 /** A conversation waiting on "Is your home a 1-story or 2-story residence?". */
 function atStories() {
   let s = initialSession();
-  for (const m of ["Dryer Vent Cleaning", "85326", "Have Dryer", "No"]) s = turn(m, s, config, INITIAL_FAQS).session;
+  for (const m of ["Dryer Vent Cleaning", "Have Dryer", "No"]) s = turn(m, s, config, INITIAL_FAQS).session;
   assert.equal(s.pending, "stories");
   return s;
 }

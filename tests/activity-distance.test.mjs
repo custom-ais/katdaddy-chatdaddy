@@ -7,7 +7,7 @@ import { createStore } from "../server/store.mjs";
 import { candidateStarts } from "../server/schedule-rules.mjs";
 import { DEFAULT_CONFIG, drivingAreaFor, areaFor } from "../shared/domain.mjs";
 import { distanceMiles, pointInArea, customCoverage } from "../shared/coverage.mjs";
-import { harness, baseTime } from "./helpers.mjs";
+import { harness, baseTime, CLEANING_TO_ADDRESS } from "./helpers.mjs";
 
 test("same-day emergency cutoff is strictly before 2 PM Phoenix time", () => {
   const before = Date.parse("2026-10-31T13:59:59-07:00"), cutoff = Date.parse("2026-10-31T14:00:00-07:00");
@@ -146,7 +146,8 @@ test("map-selected base and custom boundaries save and control the actual custom
   const updated = await h.call('/api/admin/config',{method:'PATCH',cookie,body});
   assert.equal(updated.status,200,JSON.stringify(updated.data));
   assert.deepEqual((await h.store.config()).customServiceAreas,[included]);
-  const token = await h.fresh();await h.chat(token,'Dryer Vent Cleaning');
+  const token = await h.fresh();
+  for (const message of CLEANING_TO_ADDRESS) await h.chat(token, message);
   const address = await h.chat(token,'100 W Test St, Buckeye, AZ 85326');
   assert.notEqual(address.session.stage,'out_of_area');
   assert.notEqual(address.session.pending,'serviceAddress');

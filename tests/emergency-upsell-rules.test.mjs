@@ -11,7 +11,7 @@ import { harness, contact } from "./helpers.mjs";
 
 const config = { ...DEFAULT_CONFIG, serviceZips: ["85326"], pricesAcknowledged: true };
 const run = (steps, s = initialSession(), cfg = config) => { let r; for (const m of steps) { r = turn(m, s, cfg, INITIAL_FAQS); s = r.session; } return r; };
-const cleaningBase = ["Dryer Vent Cleaning", "85326", "Have Dryer", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Dries in one normal cycle", "No signs"];
+const cleaningBase = ["Dryer Vent Cleaning", "Have Dryer", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Dries in one normal cycle", "No signs"];
 
 test("the Emergency button: safety first, then the office by phone; no same-day or after-hours offer", () => {
   const r = run(["Emergency", "Yes, everyone is safe", "No, it's turned off now"]);
@@ -27,7 +27,7 @@ test("the Emergency button: safety first, then the office by phone; no same-day 
 });
 
 test("asking for something sooner once a service is chosen gives the office's number; otherwise it doesn't", () => {
-  const accepted = run([...cleaningBase, "Premium 1-2-3 · $179", "Accept"]).session;
+  const accepted = run([...cleaningBase, "Premium 1-2-3 · $179", "100 W Test St, Buckeye, AZ 85326", "Accept"]).session;
   const sooner = run(["do you have anything sooner?"], { ...accepted, stage: "slots" });
   assert.match(sooner.reply, /^The times shown are our soonest openings\. If you need help sooner, please call our office at \*\*\(623\) 294-1826\*\*\./);
   assert.doesNotMatch(sooner.reply, /on-call|after-hours|\$199/);
@@ -38,10 +38,10 @@ test("asking for something sooner once a service is chosen gives the office's nu
 });
 
 test("no upgrades on nest or restoration visits; Ultimate gets only the fog", () => {
-  const nest = run(["There's a bird nest in my dryer vent", "85326", "Have Dryer Installed", "1-Story Home", "Electric Dryer", "Nest Removal + Cleaning · $389", "Accept"]);
+  const nest = run(["There's a bird nest in my dryer vent", "Have Dryer Installed", "1-Story Home", "Electric Dryer", "Nest Removal + Cleaning · $389", "100 W Test St, Buckeye, AZ 85326", "Accept"]);
   assert.equal(nest.session.upsell, null, "nest");
-  const base = ["Dryer Vent Cleaning", "85326", "Have Dryer", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Dries in one normal cycle", "No signs"];
-  assert.deepEqual(Object.keys(run([...base, "Ultimate Protection · $299", "Accept"]).session.upsell), ["fogging"]);
+  const base = ["Dryer Vent Cleaning", "Have Dryer", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Dries in one normal cycle", "No signs"];
+  assert.deepEqual(Object.keys(run([...base, "Ultimate Protection · $299", "100 W Test St, Buckeye, AZ 85326", "Accept"]).session.upsell), ["fogging"]);
 });
 
 test("a new or recently serviced dryer gets $20 off, said when they answer, and Jobber gets no negative line", () => {
@@ -49,7 +49,7 @@ test("a new or recently serviced dryer gets $20 off, said when they answer, and 
   const q = serviceQuote("cleaning", DEFAULT_CONFIG, { package: "premium", property: home });
   assert.deepEqual(q.lineItems.map((l) => [l.name, l.cents]), [["Premium 1-2-3 See-It-Clean", 17900], ["New or recently serviced dryer discount", -2000]]);
   assert.equal(q.priceCents, 15900);
-  assert.match(run(["Dryer Vent Cleaning", "85326", "Have Dryer", "Yes"]).reply, /^Thanks, a new or recently serviced dryer\. That takes \$20 off your cleaning\./);
+  assert.match(run(["Dryer Vent Cleaning", "Have Dryer", "Yes"]).reply, /^Thanks, a new or recently serviced dryer\. That takes \$20 off your cleaning\./);
   const folded = foldDiscounts(q.lineItems);
   assert.deepEqual(folded.map((l) => [l.name, l.cents]), [["Premium 1-2-3 See-It-Clean", 15900]]);
   assert.match(folded[0].description, /Includes New or recently serviced dryer discount: -\$20\./);

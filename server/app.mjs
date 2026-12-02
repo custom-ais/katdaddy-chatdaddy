@@ -664,7 +664,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
   const newId = (prefix) => `${prefix}-${randomBytes(4).toString("hex").toUpperCase()}`;
   const UNDO_DEPTH = 30, UNDO_TTL = 60 * 60 * 24;
 
-  // ---- the first question: is this address in the service area? --------------------------
+  // ---- service address coverage ---------------------------------------------------------
   /** The customer's typed address, looked up. null = not an address (a bare ZIP or a question). */
   async function lookupPlace(text, c) {
     const raw = String(text || "").trim();

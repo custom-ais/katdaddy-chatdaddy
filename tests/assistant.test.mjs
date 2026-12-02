@@ -24,14 +24,13 @@ test("free text with several home details fills them in and skips those question
   assert.equal(r.via, "ai");
   assert.equal(r.session.intent, "cleaning");
   assert.deepEqual(r.session.property, { stories: "2-story", laundryFloor: "2nd floor", power: "Gas", hasDryer: "Yes", symptoms: ["three"] });
-  assert.equal(r.session.pending, "serviceAddress");
-  assert.match(r.reply, /^Sorry the dryer is taking so long\.\n\n(?:.+\n\n)?Let's start by making sure your property is in our service area/);
+  assert.equal(r.session.pending, "recentService");
+  assert.match(r.reply, /^Sorry the dryer is taking so long\.\n\n(?:.+\n\n)?Has your dryer been purchased or serviced in the last 90 days/);
   assert.equal(r.session.history.at(-2).text, "Need my vent cleaned — 2 story house, gas dryer upstairs, takes 3 loads to dry", "customer's own words are kept");
 });
 
 test("a question is answered from the FAQ knowledge, then BOB offers to continue to the pending question", async () => {
-  let s = turn("Dryer Vent Cleaning", initialSession(), config, INITIAL_FAQS).session;
-  s = turn("85326", s, config, INITIAL_FAQS).session;
+  const s = turn("Dryer Vent Cleaning", initialSession(), config, INITIAL_FAQS).session;
   const { assistant, calls } = reply({ ...base, question: true, answer: "Yes. Your technician pulls the dryer out to reach the vent." });
   const r = await step("will your guy be able to slide my dryer out? it's heavy", s, assistant);
   assert.match(r.reply, /^💡 I can answer that for you:\n\nYes\. Your technician pulls the dryer out to reach the vent\.\n\nWould you like to continue scheduling your service visit\?$/);
@@ -127,7 +126,7 @@ test("the smart chat is used through the API when configured, and can be switche
   const r = await h.chat(token, "my vent pipe in the attic fell apart, can someone come fix it");
   assert.equal(r.via, "ai");
   assert.equal(r.session.intent, "repair");
-  assert.equal(r.session.pending, "serviceAddress", "the customer's own words describe the issue, so the issue list is skipped");
+  assert.equal(r.session.pending, "stories", "the customer's own words describe the issue, so the issue list is skipped");
   assert.equal(calls.length, 2, "one call reads the message, one writes BOB's reply");
   assert.equal(calls[1].schema.properties.response.type[0], "string");
   assert.equal((await h.call("/api/public/config")).data.smartChat, true);

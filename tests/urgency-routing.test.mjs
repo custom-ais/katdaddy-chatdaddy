@@ -15,7 +15,7 @@ const visit = (id = 'earlier-visit', start = `${date}T16:00:00Z`, end = `${date}
 async function acceptSymptom(h, symptom = "It's showing an airflow error code") {
   const token = await h.fresh();
   let response;
-  for (const message of FLOWS.cleaning(contact.zip)) {
+  for (const message of FLOWS.cleaning(contact)) {
     response = await h.chat(token, message === 'Dries in one normal cycle' ? symptom : message);
   }
   assert.equal(response.action, 'contact', response.reply);

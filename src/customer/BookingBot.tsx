@@ -400,8 +400,7 @@ const WELCOME_CARDS: [string, React.ReactElement][] = [
 
 // ---- contact details, collected one question at a time ---------------------------------------
 
-// Rules manual §6 / playbook §8: name → email → phone → SMS consent → street address → gate/property notes,
-// one question per message, each opening with a short acknowledgment of the last answer.
+// Collect contact details one at a time. Older sessions may still need a street address or city.
 type ContactStep = 'name' | 'phone' | 'email' | 'address' | 'city' | 'notes' | 'gate' | 'addons' | 'sms';
 const CONTACT_ORDER: ContactStep[] = ['name', 'email', 'phone', 'sms', 'address', 'city', 'notes'];
 const contactPrompt = (step: ContactStep, d: any, cfg?: any): string => {
@@ -1338,7 +1337,7 @@ export function BookingBot({ embedded = false, preview = false }: { embedded?: b
   };
 
   // -- contact capture --------------------------------------------------------------------------
-  // The address from the first question isn't asked again (the summary still shows it, and Edit details can change it).
+  // Reuse the service address collected at package selection.
   const stepsFor = (s: any): ContactStep[] => [
     ...CONTACT_ORDER.filter((k) => !(k === 'address' && s?.serviceAddress?.street) && !(k === 'city' && s?.serviceAddress?.street && s?.serviceAddress?.city) && !(k === 'sms' && config?.textMessages === false)),
     // With an upsell, the add-ons come after the time is picked (on the review screen) instead.
@@ -1380,7 +1379,7 @@ export function BookingBot({ embedded = false, preview = false }: { embedded?: b
     return () => { clearTimeout(t); ctrl.abort(); };
   }, [text, suggestOn, token]);
   const pickAddress = async (item: { id: string; main: string; secondary: string }) => {
-    const forChat = chatAddress; // the first question: the picked address is sent to BOB as the answer
+    const forChat = chatAddress;
     if (!forChat) remember('contact');
     setAddrItems([]); setAddrActive(-1); setAddrLoading(true);
     try {
