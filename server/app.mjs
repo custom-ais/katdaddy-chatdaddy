@@ -1026,8 +1026,10 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         ]);
         if (tasks[0].status === 'rejected') fail(503, 'The billing statement could not be finalized.');
         if (tasks[1].status === 'rejected') fail(503, 'Jobber booking reconciliation needs another pass.');
-        if (tasks[2].status === 'rejected') fail(503, 'Jobber did not confirm the webhook subscriptions. Check the app in the Jobber Developer Center.');
-        return send(200, { ok: true, jobberSubscriptions: tasks[2].value?.state || 'skipped' });
+        const { ownerEmailReady } = tasks[1].value;
+        if (tasks[2].status === 'rejected') return send(503, { ok: false, ownerEmailReady, jobberSubscriptions: 'needs_attention',
+          error: 'Jobber did not confirm the webhook subscriptions. Check the app in the Jobber Developer Center.' });
+        return send(200, { ok: true, ownerEmailReady, jobberSubscriptions: tasks[2].value?.state || 'skipped' });
       }
       await store.init();
       if (Math.random() < 0.05) store.cleanup().catch(() => {});

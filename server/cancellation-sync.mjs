@@ -16,12 +16,17 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
     return key;
   }
 
-  async function notifyOwner(a) {
+  async function ownerEmailDelivery() {
     const [master] = await store.db.query("select email from bob.auth_users where role='master' and status='active' limit 1");
     const c = await store.config();
+    return { to: master?.email, enabled: Boolean(master?.email) && c.integrations?.email !== false,
+      configured: env.BOOKING_EMAIL_PROVIDER === 'sendgrid' && Boolean(sendgrid?.configured) };
+  }
+
+  async function notifyOwner(a) {
+    const delivery = await ownerEmailDelivery();
     const date = new Intl.DateTimeFormat('en-US', {timeZone:'America/Phoenix', dateStyle:'medium', timeStyle:'short'}).format(new Date(a.scheduledAt));
-    const result = await deliverEmailOnce({store, kind:'booking_cancelled', id:a.id, to:master?.email, clock,
-      enabled: Boolean(master?.email) && c.integrations?.email !== false, configured:env.BOOKING_EMAIL_PROVIDER === 'sendgrid' && sendgrid?.configured,
+    const result = await deliverEmailOnce({store, kind:'booking_cancelled', id:a.id, ...delivery, clock,
       message:{subject:'ChatDaddy booking cancelled in Jobber',text:[
         `Jobber cancelled ChatDaddy booking ${a.id}.`, `Customer: ${a.customerName}`, `Service: ${a.package}`,
         `Original appointment: ${date} (Arizona time).`, 'You can see the cancellation and commission adjustment in the Billing tab.',
@@ -167,6 +172,8 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
       catch { /* An unverified booking stays on the schedule and is checked on the next pass. */ }
       await store.kvSet('jobber:cancel-recovery-cursor',a.id);
     }
+    const delivery = await ownerEmailDelivery();
+    return { ownerEmailReady: delivery.enabled && delivery.configured };
   }
   return { enqueue, processEvent, maintain, confirmReviewed, checkSubscriptions };
 }

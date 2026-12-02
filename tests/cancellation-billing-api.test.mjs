@@ -59,7 +59,9 @@ test('signed Jobber cancellation removes an active ChatDaddy booking, notifies t
   const before = (await h.call('/api/admin/data',{cookie:staff})).data.analyticsAppointments;
   assert.deepEqual(before.map(row => [row.id,row.status]), [[a.id,'confirmed']]);
   move('2026-10-15T07:05:00Z');
-  assert.equal((await cron()).status,200);
+  const firstClose = await cron();
+  assert.equal(firstClose.status,200);
+  assert.equal(firstClose.data.ownerEmailReady,true);
   const csv = () => h.call('/api/admin/billing/csv?period=2026-09-15',{cookie:master});
   const invoice = await csv();
   assert.equal(invoice.status,200);
