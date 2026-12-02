@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { serviceQuote, DEFAULT_CONFIG, INITIAL_FAQS } from "../shared/domain.mjs";
 import { initialSession, turn } from "../shared/conversation.mjs";
-import { harness, contact } from "./helpers.mjs";
+import { harness, contact, serviceAddress } from "./helpers.mjs";
 
 const home = { hasDryer: "Yes", stories: "1-story", power: "Electric", mount: "Standard" };
 const lines = (pkg, addOns, property = home, route = "cleaning") => serviceQuote(route, DEFAULT_CONFIG, { package: pkg, property, addOns }).lineItems.map((l) => [l.name, l.cents]);
@@ -22,19 +22,19 @@ test("DryerFlex is a $79 add-on, and with the sanitizing fog the fog line drops 
 
 const config = { ...DEFAULT_CONFIG, serviceZips: ["85326"], pricesAcknowledged: true };
 const run = (steps, cfg = config) => { let s = initialSession(), r; for (const m of steps) { r = turn(m, s, cfg, INITIAL_FAQS); s = r.session; } return r; };
-const base = ["Dryer Vent Cleaning", "85326", "Have Dryer", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Dries in one normal cycle", "No signs"];
+const base = ["Dryer Vent Cleaning", "Have Dryer", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Dries in one normal cycle", "No signs"];
 
 test("the offer is priced for the home and package, and left out when it can't apply", () => {
-  const premium = run([...base, "Premium 1-2-3 · $179", "Accept"]).session.upsell;
+  const premium = run([...base, "Premium 1-2-3 · $179", serviceAddress(), "Accept"]).session.upsell;
   assert.deepEqual(premium.dryerflex && [premium.dryerflex.cents, premium.dryerflex.wasCents], [7900, 9900]);
   assert.equal(premium.fogging.cents, 7900);
   assert.equal(premium.bundleSavingsCents, 2000);
   assert.equal(premium.ultimate.extraCents, 12000);
-  const ultimate = run([...base, "Ultimate Protection · $299", "Accept"]).session.upsell;
+  const ultimate = run([...base, "Ultimate Protection · $299", serviceAddress(), "Accept"]).session.upsell;
   assert.equal(ultimate.dryerflex, undefined, "Ultimate includes DryerFlex");
   assert.equal(ultimate.ultimate, undefined);
   assert.equal(ultimate.fogging.cents, 7900);
-  assert.equal(run([...base, "Premium 1-2-3", "Accept"], { ...config, pricesAcknowledged: false }).session.upsell, null, "no prices, no promo");
+  assert.equal(run([...base, "Premium 1-2-3", serviceAddress(), "Accept"], { ...config, pricesAcknowledged: false }).session.upsell, null, "no prices, no promo");
 });
 
 test("the contact step takes DryerFlex and the fog, or the Ultimate upgrade, into the quote", async (t) => {

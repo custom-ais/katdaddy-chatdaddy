@@ -7,12 +7,11 @@ import { serviceQuote, DEFAULT_CONFIG, INITIAL_FAQS, validateConfig, withConfigD
 import { DEFAULT_UPSELLS } from "../shared/catalog.mjs";
 import { initialSession, turn } from "../shared/conversation.mjs";
 import { emailUpsells } from "../server/messages.mjs";
-import { harness, contact } from "./helpers.mjs";
+import { harness, contact, CLEANING_TO_ADDRESS, serviceAddress } from "./helpers.mjs";
 
 const home = { hasDryer: "Yes", stories: "1-story", power: "Electric", mount: "Standard" };
-const base = ["Dryer Vent Cleaning", "85326", "Have Dryer", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Dries in one normal cycle", "No signs"];
 const withUpsells = (upsells) => withConfigDefaults({ ...DEFAULT_CONFIG, serviceZips: ["85326"], pricesAcknowledged: true, upsells });
-const offer = (cfg) => { let s = initialSession(), r; for (const m of [...base, "Premium 1-2-3 · $179", "Accept"]) { r = turn(m, s, cfg, INITIAL_FAQS); s = r.session; } return r.session.upsell; };
+const offer = (cfg) => { let s = initialSession(), r; for (const m of [...CLEANING_TO_ADDRESS, serviceAddress(), "Accept"]) { r = turn(m, s, cfg, INITIAL_FAQS); s = r.session; } return r.session.upsell; };
 const fogLine = (cfg) => serviceQuote("cleaning", cfg, { package: "premium", property: home, addOns: { dryerflex: true, fogging: true } }).lineItems.find((l) => l.id === "addon-fogging");
 const appt = { id: "DVS-T1", customerName: "Jane Doe", package: "Premium 1-2-3 See-It-Clean", packageId: "premium", route: "cleaning", lineItems: [{ id: "premium-1", name: "Premium 1-2-3 See-It-Clean", cents: 17900 }], price: 179, scheduledAt: "2026-11-10T10:00:00-07:00", property: home };
 

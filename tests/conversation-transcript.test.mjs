@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { harness, contact } from "./helpers.mjs";
+import { harness, contact, serviceAddress } from "./helpers.mjs";
 import { describeActivity } from "../shared/activity-text.mjs";
 
 // The office reads whole conversations in BOB activity: every message the customer typed or tapped,
@@ -42,7 +42,7 @@ test("a booked conversation can be read start to finish in BOB activity", async 
   const typed = convo.filter((e) => e.kind === "conversation.message" && e.details.role === "user" && e.details.source !== "chat_window");
   const replies = convo.filter((e) => e.kind === "conversation.message" && e.details.role === "assistant" && e.details.source !== "chat_window");
   assert.ok(typed.length >= 3 && replies.length === typed.length, "every chat turn and its reply");
-  assert.ok(typed.some((e) => e.details.text === contact.zip), "a ZIP code typed in the chat is kept (only 4-digit codes are hidden)");
+  assert.ok(typed.some((e) => e.details.text === serviceAddress()), "the service address typed after choosing a package is kept, including the ZIP");
   assert.ok(replies.some((e) => e.details.options?.length), "the buttons offered with a reply are saved");
   assert.ok(replies.some((e) => e.details.shown?.length), "the package cards shown are saved");
 
