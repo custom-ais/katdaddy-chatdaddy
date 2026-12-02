@@ -142,7 +142,7 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
       throw new Error('Jobber cancellation subscription check failed.');
     }
     if (result.status === 'busy') return { state: 'busy' };
-    const state = result.status === 'ready' ? 'ready' : 'needs_attention';
+    const state = ['ready', 'developer_center'].includes(result.status) ? result.status : 'needs_attention';
     await store.kvSet('jobber:cancellation-subscription-status', { state, checkedAt });
     return { state };
   }

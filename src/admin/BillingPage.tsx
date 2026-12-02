@@ -20,7 +20,7 @@ type Notice = { id: string; customerName: string; package: string; scheduledAt: 
 type Review = Pick<Notice, 'id' | 'customerName' | 'package' | 'scheduledAt'> & { revision: number; reason: 'unscheduled' | 'deleted' };
 type Billing = { cycleStartDay: number; open: Statement; closed: Period[]; notices: Notice[];
   needsReview?: Review[];
-  syncStatus?: { state: 'ready' | 'needs_attention'; checkedAt: string } | null };
+  syncStatus?: { state: 'ready' | 'developer_center' | 'needs_attention'; checkedAt: string } | null };
 
 const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const amount = (cents: number) => money.format(cents / 100);
@@ -169,6 +169,7 @@ export function BillingPage() {
       {statementError ? <ErrorNote>{statementError}</ErrorNote> : statement ? <BillingStatement statement={statement} /> : <p role="status">Loading statement…</p>}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
         <h2 className="font-extrabold text-slate-900">Recent Jobber cancellations</h2>
+        {billing.syncStatus?.state === 'developer_center' && <p className="mt-2 text-sm text-slate-600">Cancellation alerts are managed in Jobber’s Developer Center.</p>}
         {billing.syncStatus?.state === 'needs_attention' && <p role="alert" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Automatic Jobber cancellation alerts need attention. Check the webhook subscriptions in Jobber’s Developer Center.</p>}
         {billing.notices.length ? <ul className="mt-3 divide-y divide-slate-100">{billing.notices.map(notice => <li key={notice.id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
           <div><p className="font-bold text-slate-800">{notice.customerName}</p><p className="text-slate-600">{notice.package}{notice.scheduledAt && ` · Visit ${dateText(notice.scheduledAt)}`}</p></div>

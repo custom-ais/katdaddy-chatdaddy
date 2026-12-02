@@ -173,9 +173,13 @@ test('Jobber registration failures are visible in Billing and still allow the in
   const dashboard = await ledger.report();
   assert.equal(dashboard.closed[0].period, '2026-09-15');
   assert.equal(dashboard.syncStatus.state, 'needs_attention');
-  h.jobber.ensureCancellationSubscriptions = async () => ({ status: 'ready' });
-  assert.equal((await cron()).status, 200);
-  assert.equal((await ledger.report()).syncStatus.state, 'ready');
+  for (const state of ['developer_center', 'ready']) {
+    h.jobber.ensureCancellationSubscriptions = async () => ({ status: state });
+    const response = await cron();
+    assert.equal(response.status, 200);
+    assert.equal(response.data.jobberSubscriptions, state);
+    assert.equal((await ledger.report()).syncStatus.state, state);
+  }
 });
 
 test('the read-only preview rejects a Jobber delivery without initializing storage', async () => {

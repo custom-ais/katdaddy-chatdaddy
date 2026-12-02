@@ -10,7 +10,9 @@ Vercel calls `/api/maintenance/billing` daily at 07:05 UTC. Configure a random `
 
 ## Jobber subscriptions
 
-The app’s daily production maintenance checks Jobber for the four subscriptions below. It uses the production `PUBLIC_ORIGIN` setting or the default destination shown here. It reads the connected app account’s subscriptions first and creates only missing topic-and-URL matches. A retry after a partial registration starts by reading Jobber again.
+ChatDaddy uses the production `PUBLIC_ORIGIN` setting or the default destination shown here. After saving all four subscriptions in the Jobber Developer Center, set `JOBBER_MANAGED_WEBHOOK_URL` in Vercel production to their exact HTTPS destination, including `/api/jobber/webhook`. With a connected account and an exact match, daily maintenance reports `jobberSubscriptions: "developer_center"`. This records the operator’s configuration and skips account-level registration. To confirm the topics themselves, open the app’s webhook settings in the Developer Center.
+
+When the setting is absent or points elsewhere, maintenance uses the account API. It reads the connected app account’s subscriptions first and creates only missing topic-and-URL matches. A retry after a partial registration starts by reading Jobber again. Maintenance reports `jobberSubscriptions: "ready"` when the API confirms all four subscriptions.
 
 The checked Jobber schema exposes `webhookSubscriptions` and `webhookSubscriptionCreate`. The installed app’s OAuth permissions determine whether Jobber allows those operations. If Jobber denies access, open **Manage Apps** in the Jobber Developer Center, select the app connected to ChatDaddy, and open its webhook settings. Register each topic with the same HTTPS destination. [Jobber webhook setup](https://developer.getjobber.com/docs/using_jobbers_api/setting_up_webhooks/)
 
