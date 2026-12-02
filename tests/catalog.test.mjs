@@ -13,9 +13,9 @@ const say = (messages, cfg = config) => {
   }
   return r;
 };
-// Evaluation answers for a home with a dryer (zip, dryer, 12 months, stories, [floor], gas/electric, mount, symptoms, animals).
+const address = "100 W Test St, Buckeye, AZ 85326";
 const home = (stories, floor, power, symptom = "Dries in one normal cycle") =>
-  ["85326", "Have Dryer", "No", stories, ...(stories === "2-Story" ? [floor] : []), power, "Standard", symptom, "No signs"];
+  ["Have Dryer", "No", stories, ...(stories === "2-Story" ? [floor] : []), power, "Standard", symptom, "No signs"];
 
 test("the package offer shows Premium 1-2-3 and Ultimate Protection with prices for this home", () => {
   const r = say(["Dryer Vent Cleaning", ...home("1-Story", null, "Electric")]);
@@ -27,47 +27,50 @@ test("the package offer shows Premium 1-2-3 and Ultimate Protection with prices 
   assert.deepEqual(r.card.picks.map((p) => [p.family, p.price, p.recommended]), [["premium", "$179", true], ["ultimate", "$299", false]]);
 });
 
-test("picking a package shows its details; Accept moves to contact", () => {
+test("picking a package asks for the address before details and acceptance", () => {
   const picked = say(["Dryer Vent Cleaning", ...home("1-Story", null, "Electric"), "Ultimate Protection · $299"]);
   assert.equal(picked.session.package, "ultimate");
   assert.equal(picked.session.serviceAccepted, false);
-  assert.deepEqual(picked.options.slice(0, 1), ["Accept"]);
-  const accepted = turn("Accept", picked.session, config, INITIAL_FAQS);
+  assert.equal(picked.session.pending, "serviceAddress");
+  const details = turn(address, picked.session, config, INITIAL_FAQS);
+  assert.deepEqual(details.options.slice(0, 1), ["Accept"]);
+  const accepted = turn("Accept", details.session, config, INITIAL_FAQS);
   assert.equal(accepted.action, "contact");
 });
 
 test("exact price comes from the home: 2-story, upstairs laundry, gas dryer", () => {
-  const r = say(["Dryer Vent Cleaning", ...home("2-Story", "2nd Floor", "Gas"), "Premium 1-2-3 · $199"]);
+  const r = say(["Dryer Vent Cleaning", ...home("2-Story", "2nd Floor", "Gas"), "Premium 1-2-3 · $199", address]);
   assert.match(r.reply, /\*\*Premium 1-2-3 See-It-Clean \(2 Story, Upstairs\) — \$248\*\*/, "the title shows the final calculated price");
   assert.match(r.reply, /Premium 1-2-3 See-It-Clean \(2 Story, Upstairs\): \$199/);
   assert.match(r.reply, /Gas Appliance Safety Procedure: \$49\n\*\*Total: \$248\*\*/);
 });
 
 test("1-story electric home gets the base price with no gas fee", () => {
-  const r = say(["Dryer Vent Cleaning", ...home("1-Story", null, "Electric"), "Premium 1-2-3 · $179"]);
+  const r = say(["Dryer Vent Cleaning", ...home("1-Story", null, "Electric"), "Premium 1-2-3 · $179", address]);
   assert.match(r.reply, /Premium 1-2-3 See-It-Clean — \$179/);
   assert.doesNotMatch(r.reply, /Gas Appliance/);
 });
 
 test("a package picked before the questions still asks them, then shows exact details", () => {
-  const r = say(["Ultimate Protection", ...home("2-Story", "1st Floor", "Electric").filter((m) => m !== "Dries in one normal cycle")]);
+  const r = say(["Ultimate Protection", address, ...home("2-Story", "1st Floor", "Electric").filter((m) => m !== "Dries in one normal cycle")]);
   assert.equal(r.session.stage, "details");
   assert.match(r.reply, /Ultimate Protection \(2 Story\) — \$339/);
 });
 
 test("no dryer installed turns a See-It-Clean pick into Express", () => {
-  const r = say(["Ultimate Protection", "85326", "No Dryer", "1-Story", "Side Wall Vent", "No signs"]);
+  const r = say(["Ultimate Protection", address, "No Dryer", "1-Story", "Side Wall Vent", "No signs"]);
   assert.match(r.reply, /Express Vent Cleaning/);
   assert.match(r.reply, /\$149/);
   assert.equal(r.session.package, "express");
 });
 
 test("birds or a nest offer Nest Removal and Full System Restoration", () => {
-  const r = say(["There's a bird nest in my dryer vent", "85326", "Have Dryer Installed", "1-Story Home", "Electric Dryer"]);
+  const r = say(["There's a bird nest in my dryer vent", "Have Dryer Installed", "1-Story Home", "Electric Dryer"]);
   assert.deepEqual(r.options.slice(0, 2), ["Nest Removal + Cleaning · $389", "Full System Restoration · $599"]);
   assert.deepEqual(r.card.picks.map((p) => p.family), ["nest", "restoration"]);
   const picked = turn("Full System Restoration · $599", r.session, config, INITIAL_FAQS);
   assert.equal(picked.session.package, "restoration");
+  assert.equal(picked.session.pending, "serviceAddress");
 });
 
 test("an urgent clog goes to the safety check, then the office by phone; a regular cleaning stays one tap away", () => {
@@ -78,7 +81,7 @@ test("an urgent clog goes to the safety check, then the office by phone; a regul
   assert.doesNotMatch(r.reply, /after-hours|on-call|same-day|\$199|\$349/i, "no same-day or on-call offer");
   const regular = turn("Schedule regular cleaning", r.session, config, INITIAL_FAQS);
   assert.equal(regular.session.intent, "cleaning");
-  assert.equal(regular.session.pending, "serviceAddress");
+  assert.equal(regular.session.pending, "recentService");
 });
 
 test("More services lists the Safety Inspection, Express, Post-Service, Nest and Restoration (no same-day emergency)", () => {

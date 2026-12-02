@@ -180,7 +180,7 @@ test("non-emergency 5 PM overflow remains office-only even when the scheduling l
   // Use Premium 1-2-3 1-story with a gas dryer and normal drying: $179 + $49 = $228, 75 minutes
   // (2-cycle drying would add 15 minutes of difficulty time).
   const token = await h.fresh();
-  for (const m of ["Dryer Vent Cleaning", "85326", "Have Dryer", "No", "1-Story", "Gas", "Standard", "Dries in one normal cycle", "No signs", "Premium 1-2-3 · $228", "Accept & Continue"]) await h.chat(token, m);
+  for (const m of ["Dryer Vent Cleaning", "Have Dryer", "No", "1-Story", "Gas", "Standard", "Dries in one normal cycle", "No signs", "Premium 1-2-3 · $228", "100 W Test St, Buckeye, AZ 85326", "Accept & Continue"]) await h.chat(token, m);
   await h.contactAndVerify(token);
   const day = [...(await h.slots(token, "?date=2026-09-23")), ...(await h.slots(token, "?date=2026-09-23&cursor=3"))];
   assert.ok(!day.some((s) => s.overflow), "approval-only overflow is not offered for regular bookings");

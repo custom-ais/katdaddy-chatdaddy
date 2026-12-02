@@ -6,7 +6,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPgliteDb } from "../server/db.mjs";
 import { createStore } from "../server/store.mjs";
-import { harness, contact, FLOWS } from "./helpers.mjs";
+import { harness, contact, FLOWS, serviceAddress, CLEANING_TO_ADDRESS, ASSESSMENT_TO_ADDRESS } from "./helpers.mjs";
+
+async function chatUntilAddress(h, token, messages = CLEANING_TO_ADDRESS) {
+  let response;
+  for (const message of messages) {
+    if (response) assert.notEqual(response.session.pending, "serviceAddress", "intake precedes the address question");
+    response = await h.chat(token, message);
+  }
+  assert.equal(response.session.pending, "serviceAddress", response.reply);
+  return response;
+}
 
 // ---- original BOB behaviour (ported from the SQLite version) -----------------------
 
@@ -61,7 +71,7 @@ test("disabled configuration refuses real booking availability", async (t) => {
   const h = await harness(t, { ready: false });
   const token = await h.fresh();
   await h.chat(token, "Dryer Vent Cleaning");
-  await h.chat(token, "85326");
+  await h.chat(token, "Have Dryer");
   assert.equal((await h.hold(token, "2026-09-22T16:00:00Z")).status, 409);
 });
 test("contact cannot be submitted before service acceptance", async (t) => {
@@ -450,7 +460,7 @@ test("disconnected Jobber turns online confirmation off instead of guessing", as
 test("package, 2-story upstairs home, gas dryer and fogging flow through to the receipt and Jobber", async (t) => {
   const h = await harness(t);
   const token = await h.fresh();
-  for (const m of ["Dryer Vent Cleaning", "85326", "Have Dryer", "No", "2-Story", "2nd Floor", "Gas", "Standard", "Takes about 2 cycles", "No signs", "Premium 1-2-3 · $199", "Accept & Continue"]) await h.chat(token, m);
+  for (const m of ["Dryer Vent Cleaning", "Have Dryer", "No", "2-Story", "2nd Floor", "Gas", "Standard", "Takes about 2 cycles", "No signs", "Premium 1-2-3 · $199", serviceAddress(), "Accept & Continue"]) await h.chat(token, m);
   const r = await h.contactAndVerify(token, { ...contact, addOns: { fogging: true } });
   assert.equal(r.data.quote.totalCents, 19900 + 4900 + 7900);
   assert.equal(r.data.quote.durationMins, 75 + 15 + 15 + 15, "package + gas + fogging + 15 min difficulty for 2-cycle drying");
@@ -478,7 +488,7 @@ test("after a smoke or fire alert, a customer who says everyone is safe gets the
   assert.match(safe.reply, /call our office at \*\*\(623\) 294-1826\*\*/);
   assert.equal((await h.call("/api/contact", { method: "POST", token, body: contact })).status, 409, "emergencies aren't booked online");
   let r;
-  for (const m of ["Book a Cleaning", ...FLOWS.cleaning(contact.zip).slice(1)]) r = await h.chat(token, m);
+  for (const m of ["Book a Cleaning", ...FLOWS.cleaning().slice(1)]) r = await h.chat(token, m);
   assert.equal(r.action, "contact", r.reply);
   await h.contactAndVerify(token);
   const held = await h.hold(token, (await h.slots(token))[0].scheduledAt);
@@ -689,21 +699,20 @@ test("Back restores the conversation to before the last answer, one answer at a 
   const h = await harness(t);
   const token = await h.fresh();
   assert.equal((await h.call("/api/chat/back", { method: "POST", token, body: {} })).status, 409, "nothing to go back to yet");
-  await h.chat(token, "Dryer Vent Cleaning");
-  const zip = await h.chat(token, "85326");
-  assert.equal(zip.canGoBack, true);
-  assert.equal(zip.session.zip, "85326");
-  const before = zip.session.history.length;
-  await h.chat(token, "Have Dryer");
+  const selected = await chatUntilAddress(h, token);
+  assert.equal(selected.canGoBack, true);
+  const before = selected.session.history.length;
+  await h.chat(token, serviceAddress());
   let r = await h.call("/api/chat/back", { method: "POST", token, body: {} });
   assert.equal(r.status, 200);
-  assert.equal(r.data.session.pending, "hasDryer", "the dryer question is open again");
-  assert.equal(r.data.session.history.length, before, "the transcript loses the undone turn");
-  r = await h.call("/api/chat/back", { method: "POST", token, body: {} });
   assert.equal(r.data.session.pending, "serviceAddress");
   assert.equal(r.data.session.zip, "");
-  const again = await h.chat(token, "85374");
-  assert.equal(again.session.zip, "85374", "a changed answer carries on from there");
+  assert.equal(r.data.session.history.length, before, "the transcript loses the undone turn");
+  r = await h.call("/api/chat/back", { method: "POST", token, body: {} });
+  assert.equal(r.data.session.package, null, "another Back undoes package selection");
+  await h.chat(token, CLEANING_TO_ADDRESS.at(-1));
+  const again = await h.chat(token, "900 Far Ave, Surprise, AZ 85374");
+  assert.equal(again.session.zip, "85374", "a changed address carries on from there");
 });
 test("Back can undo Accept, but not once contact details are in, and never after a gas or smoke stop", async (t) => {
   const h = await harness(t);
@@ -721,30 +730,36 @@ test("Back can undo Accept, but not once contact details are in, and never after
   assert.equal((await h.call("/api/chat/back", { method: "POST", token: t3, body: {} })).status, 409);
 });
 
-// ---- the first question: is the address in the service area? ------------------------------
-const AFTER_ADDRESS = ["Have Dryer", "No", "1-Story", "Electric", "Standard", "Dries in one normal cycle", "No signs", "Premium 1-2-3 · $179", "Accept & Continue"];
-test("BOB asks for the address first and looks it up: in the service area carries on", async (t) => {
+// ---- package selection, service-area check, then scheduling -----------------------------
+test("choosing a cleaning package opens the address question before contact, verification and times", async (t) => {
   const h = await harness(t);
   const token = await h.fresh();
-  const first = await h.chat(token, "Standard Vent Cleaning");
-  assert.match(first.reply, /^I'd be happy to help you with a standard dryer vent cleaning\.\n\nLet's start by making sure your property is in our service area\. Please enter the service address below\.$/);
-  const r = await h.chat(token, "100 W Test St, Buckeye, AZ 85326");
-  assert.match(r.reply, /^Good news: you're in our service area\./);
-  assert.equal(r.session.pending, "hasDryer");
+  const selected = await chatUntilAddress(h, token);
+  assert.equal(selected.session.package, "premium");
+  assert.equal((await h.call("/api/availability", { token })).status, 409);
+  assert.equal((await h.call("/api/contact", { method: "POST", token, body: contact })).status, 409);
+  const zipOnly = await h.chat(token, contact.zip);
+  assert.equal(zipOnly.session.pending, "serviceAddress", "a ZIP alone does not identify a service address");
+  const r = await h.chat(token, serviceAddress());
+  assert.equal(r.session.stage, "details");
   assert.deepEqual([r.session.zip, r.session.serviceAddress.street], ["85326", "100 W Test St"]);
   assert.ok(h.geo.lookups.some((a) => /100 W Test St/.test(a)), "the address was looked up");
+  assert.equal((await h.chat(token, "Accept & Continue")).action, "contact");
+  assert.equal((await h.call("/api/availability", { token })).status, 409);
+  await h.contactAndVerify(token);
+  assert.ok((await h.slots(token)).length, "verified customers can choose a time");
 });
 test("just outside the service area: the travel charge is explained, and a yes books with it", async (t) => {
   const h = await harness(t, { config: { travelZoneFeeCents: 4900 } });
   const token = await h.fresh();
-  await h.chat(token, "Standard Vent Cleaning");
+  await chatUntilAddress(h, token);
   let r = await h.chat(token, "123 E Main St, Mesa, AZ 85201");
   assert.equal(r.session.stage, "travel_offer");
   assert.match(r.reply, /just outside our service area\. We'd still be happy to service your home, but there would be an extra travel charge of \$49\. Would you like to continue with us, or find someone more local\?/);
   assert.deepEqual(r.options, ["Continue with travel charge", "Find someone more local"]);
   r = await h.chat(token, "Continue with travel charge");
-  assert.equal(r.session.pending, "hasDryer");
-  for (const m of AFTER_ADDRESS) r = await h.chat(token, m);
+  assert.equal(r.session.stage, "details");
+  r = await h.chat(token, "Accept & Continue");
   assert.equal(r.action, "contact");
   const c = await h.contactAndVerify(token, { ...contact, address: "123 E Main St", city: "Mesa", zip: "85201" });
   assert.equal(c.data.quote.travelFeeCents, 4900);
@@ -760,7 +775,7 @@ test("just outside the service area: the travel charge is explained, and a yes b
 test("just outside, choosing someone more local closes politely; contact is refused without the yes", async (t) => {
   const h = await harness(t);
   const token = await h.fresh();
-  await h.chat(token, "Standard Vent Cleaning");
+  await chatUntilAddress(h, token);
   await h.chat(token, "123 E Main St, Mesa, AZ 85201");
   const r = await h.chat(token, "Find someone more local");
   assert.equal(r.session.stage, "closed");
@@ -771,14 +786,14 @@ test("just outside, choosing someone more local closes politely; contact is refu
 test("an address we don't serve gets a polite no and can try a different address", async (t) => {
   const h = await harness(t);
   const token = await h.fresh();
-  await h.chat(token, "Repair / Reroute / Assessment");
+  await chatUntilAddress(h, token, ASSESSMENT_TO_ADDRESS);
   let r = await h.chat(token, "1 Desert Sky Rd, San Tan Valley, AZ 85140");
   assert.equal(r.session.stage, "out_of_area", "851 is a no-go");
   assert.match(r.reply, /^We're sorry, but unfortunately we don't currently service your area\./);
   r = await h.chat(token, "Check a different address");
   assert.equal(r.session.pending, "serviceAddress");
   r = await h.chat(token, "100 W Test St, Buckeye, AZ 85326");
-  assert.match(r.reply, /^Good news/);
+  assert.equal(r.action, "contact", "an in-area replacement address resumes the selected assessment");
 });
 
 // Confirmation consent and ownership verification are independent.

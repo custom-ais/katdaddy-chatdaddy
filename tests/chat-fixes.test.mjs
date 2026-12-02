@@ -11,18 +11,18 @@ import { harness } from "./helpers.mjs";
 const config = { ...DEFAULT_CONFIG, serviceZips: ["85326"], pricesAcknowledged: true };
 const chat = (text, s = initialSession()) => turn(text, s, config, INITIAL_FAQS);
 const run = (steps, s = initialSession()) => { let r; for (const t of steps) { r = chat(t, s); s = r.session; } return r; };
-const atRecentService = () => run(["Dryer Vent Cleaning", "85326", "Have Dryer"]).session;
+const atRecentService = () => run(["Dryer Vent Cleaning", "Have Dryer"]).session;
 
 test("a tentative answer with a trailing question mark is still an answer", () => {
   const r = chat("umm maybe 3 years ago?", atRecentService());
   assert.equal(r.session.property.recentService, "No");
   assert.equal(r.session.pending, "stories");
   assert.doesNotMatch(r.reply, /verified answer/);
-  assert.equal(chat("gas?", run(["Dryer Vent Cleaning", "85326", "Have Dryer", "No", "1-Story"]).session).session.property.power, "Gas");
+  assert.equal(chat("gas?", run(["Dryer Vent Cleaning", "Have Dryer", "No", "1-Story"]).session).session.property.power, "Gas");
 });
 
 test("real questions and hypotheticals still teach nothing", () => {
-  const s = run(["Dryer Vent Cleaning", "85326", "Have Dryer", "No", "1-Story"]).session;
+  const s = run(["Dryer Vent Cleaning", "Have Dryer", "No", "1-Story"]).session;
   assert.equal(chat("what if it's gas?", s).session.property.power, undefined);
   assert.equal(chat("is gas more expensive?", s).session.property.power, undefined);
 });
@@ -75,12 +75,12 @@ test("the office's assessment description is used, its price is said once, and o
   assert.doesNotMatch(offer.reply, /\*\*Comprehensive Repair Assessment: \$119\.\*\*/);
   const unpriced = turn("Repair / Reroute / Assessment", initialSession(), { ...config, pricesAcknowledged: false, serviceZips: ["85326"] }, INITIAL_FAQS);
   let s = unpriced.session, r;
-  for (const m of ["85326", "Disconnected Duct in Wall/Attic", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Working Normal", "The vent is disconnected behind the dryer"]) { r = turn(m, s, { ...config, pricesAcknowledged: false, serviceZips: ["85326"] }, INITIAL_FAQS); s = r.session; }
+  for (const m of ["Disconnected Duct in Wall/Attic", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Working Normal", "The vent is disconnected behind the dryer"]) { r = turn(m, s, { ...config, pricesAcknowledged: false, serviceZips: ["85326"] }, INITIAL_FAQS); s = r.session; }
   assert.doesNotMatch(r.reply, /\$\d/, "unapproved prices are left out of the description too");
 });
 
 test("after three unresolved turns in a row the team is offered, then it resets", () => {
-  let s = run(["Dryer Vent Cleaning", "85326", "Have Dryer", "No"]).session, r;
+  let s = run(["Dryer Vent Cleaning", "Have Dryer", "No"]).session, r;
   for (const m of ["purple", "banana"]) { r = chat(m, s); s = r.session; assert.ok(!r.options.includes("Request a callback")); }
   r = chat("whatever", s); s = r.session;
   assert.match(r.reply, /If it's easier, the team can call you instead\./);
@@ -88,12 +88,12 @@ test("after three unresolved turns in a row the team is offered, then it resets"
   r = chat("1-Story Home", s);
   assert.equal(r.session.unresolved, 0);
   assert.ok(!r.options.includes("Request a callback"));
-  const callback = chat("Request a callback", chat("whatever", chat("banana", chat("purple", run(["Dryer Vent Cleaning", "85326", "Have Dryer", "No"]).session).session).session).session);
+  const callback = chat("Request a callback", chat("whatever", chat("banana", chat("purple", run(["Dryer Vent Cleaning", "Have Dryer", "No"]).session).session).session).session);
   assert.equal(callback.session.stage, "review", "the button reaches the team");
 });
 
 test("three unusable answers to the address (or a saved session's ZIP) question also offer the team", () => {
-  const atAddress = chat("Dryer Vent Cleaning").session;
+  const atAddress = chat("Premium 1-2-3").session;
   assert.equal(atAddress.pending, "serviceAddress");
   const atZip = { ...structuredClone(atAddress), pending: "zip" };
   for (const start of [atAddress, atZip]) {
@@ -116,7 +116,7 @@ test("the voice doesn't pretend to understand a message that made no sense", asy
 
 test("'I don't know' gets reassurance, in the ways people type it", async () => {
   const { NOTED } = await import("../shared/conversation.mjs");
-  const base = ["Dryer Vent Cleaning", "85326", "Have Dryer"];
+  const base = ["Dryer Vent Cleaning", "Have Dryer"];
   for (const [steps, field] of [
     [[...base, "Not sure"], "recentService"],
     [[...base, "idk"], "recentService"],
@@ -140,7 +140,7 @@ test("with the AI on, the 'I don't know' reassurance is kept word for word", asy
   const { NOTED } = await import("../shared/conversation.mjs");
   const calls = [];
   const assistant = createAssistant({ env: {}, generate: async (req) => { calls.push(req); return req.schema === voiceSchema ? { response: "Got it." } : { command: null, facts: { mount: "Not sure" }, question: false, answer: null, lead: null }; } });
-  const s = run(["Dryer Vent Cleaning", "85326", "Have Dryer", "No", "1-Story Home", "Electric Dryer"]).session;
+  const s = run(["Dryer Vent Cleaning", "Have Dryer", "No", "1-Story Home", "Electric Dryer"]).session;
   const r = await chatTurn({ message: "honestly i have no idea what that means", session: s, config: { ...config, scheduleAcknowledged: true, bookingEnabled: true }, faqs: INITIAL_FAQS, assistant });
   assert.equal(r.session.property.mount, "Not sure");
   assert.ok(r.reply.startsWith(NOTED), r.reply);
@@ -153,7 +153,7 @@ test("answers the customer didn't know reach the technician as one clear line in
   await h.store.set("technicians", [{ id: "tech-ryan", name: "Ryan Boucher", status: "available", jobberUserId: "J-RYAN" }]);
   const token = await h.fresh();
   let r;
-  for (const m of ["Dryer Vent Cleaning", "85326", "Have Dryer", "Not sure", "1-Story", "I don't know", "I don't know", "Dries in one normal cycle", "No signs", "Premium 1-2-3 · $179", "Accept & Continue"]) r = await h.chat(token, m);
+  for (const m of ["Dryer Vent Cleaning", "Have Dryer", "Not sure", "1-Story", "I don't know", "I don't know", "Dries in one normal cycle", "No signs", "Premium 1-2-3 · $179", "100 W Test St, Buckeye, AZ 85326", "Accept & Continue"]) r = await h.chat(token, m);
   assert.equal(r.action, "contact", r.reply);
   await h.contactAndVerify(token);
   const held = await h.hold(token, (await h.slots(token))[0].scheduledAt);
@@ -177,7 +177,7 @@ test("the savings estimate follows the customer's drying cycles and published av
 });
 
 test("the package offer shows the savings estimate when loads take extra cycles", () => {
-  const offer = (cycles) => run(["Dryer Vent Cleaning", "85326", "Have Dryer", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", cycles, "No signs"]);
+  const offer = (cycles) => run(["Dryer Vent Cleaning", "Have Dryer", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", cycles, "No signs"]);
   const slow = offer("Takes about 2 cycles");
   assert.equal(slow.session.stage, "offer");
   assert.deepEqual([slow.card.savings.hoursPerWeek, slow.card.savings.dollarsPerYear], [4, 100]);
@@ -201,7 +201,7 @@ test("BOB's AI knows the savings estimate and may repeat its numbers", async () 
 
 test("a setup fee comes up only when the customer has that setup", async () => {
   const { refreshFaqs } = await import("../shared/faqs.mjs");
-  const bundleAnswer = (power) => run(["Dryer Vent Cleaning", "The vent also has damage.", "Cleaning + Assessment", "85326", "Have Dryer", "No", "1-Story Home", power, "how much is it?"]).reply;
+  const bundleAnswer = (power) => run(["Dryer Vent Cleaning", "The vent also has damage.", "Cleaning + Assessment", "100 W Test St, Buckeye, AZ 85326", "Have Dryer", "No", "1-Story Home", power, "how much is it?"]).reply;
   const electric = bundleAnswer("Electric Dryer");
   assert.match(electric, /The \*\*Cleaning \+ Assessment\*\* is \*\*\$239/);
   assert.doesNotMatch(electric, /usual fee/);
@@ -218,7 +218,7 @@ test("a setup fee comes up only when the customer has that setup", async () => {
 });
 
 test("a picked package can be canceled back to the offer", () => {
-  const cleaning = run(["Dryer Vent Cleaning", "85326", "Have Dryer", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Dries in one normal cycle", "No signs", "Premium 1-2-3 · $179"]);
+  const cleaning = run(["Dryer Vent Cleaning", "Have Dryer", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Dries in one normal cycle", "No signs", "Premium 1-2-3 · $179", "100 W Test St, Buckeye, AZ 85326"]);
   assert.deepEqual(cleaning.options, ["Accept", "Compare Packages", "Cancel package", "Ask a question"]);
   assert.equal(chat("Cancel package", cleaning.session).session.stage, "offer");
 });
@@ -226,7 +226,7 @@ test("a picked package can be canceled back to the offer", () => {
 
 test("an answer the AI already recorded moves on instead of looping on 'Sorry, I didn't catch that'", async () => {
   const { chatTurn } = await import("../server/chat.mjs");
-  const atAnimals = run(["Book a Cleaning", "85326", "Have Dryer Installed", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Dries in one normal cycle"]).session;
+  const atAnimals = run(["Book a Cleaning", "Have Dryer Installed", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Dries in one normal cycle"]).session;
   assert.equal(atAnimals.pending, "animals");
   // The interpreter both records "no animals" and sends a "No thanks" command for the same message.
   const assistant = { configured: true, async interpret() { return { command: "DECLINE", commandText: "No thanks", facts: { animals: "No" }, question: false, answer: null, lead: null, rejected: [] }; }, async voice() { return null; } };

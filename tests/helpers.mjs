@@ -201,12 +201,15 @@ export function fakeTwilio() {
   return provider;
 }
 
-/** Chat steps that reach the contact step for each kind of visit. */
+export const CLEANING_TO_ADDRESS = ["Dryer Vent Cleaning", "Have Dryer", "No", "1-Story", "Electric", "Standard", "Dries in one normal cycle", "No signs", "Premium 1-2-3 · $179"];
+export const ASSESSMENT_TO_ADDRESS = ["Repair / Reroute / Assessment", "Disconnected Duct in Wall/Attic", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Working Normal", "The vent is disconnected behind the dryer", "Book Assessment"];
+export const serviceAddress = (who = contact) => `${who.address}, ${who.city}, AZ ${who.zip}`;
+
+/** Chat steps that reach the contact step for each online booking route. */
 export const FLOWS = {
-  cleaning: (zip) => ["Dryer Vent Cleaning", zip, "Have Dryer", "No", "1-Story", "Electric", "Standard", "Dries in one normal cycle", "No signs", "Premium 1-2-3 · $179", "Accept & Continue"],
-  assessment: (zip) => ["Repair / Reroute / Assessment", zip, "Disconnected Duct in Wall/Attic", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Working Normal", "The vent is disconnected behind the dryer", "Book Assessment"],
-  bundle: (zip) => ["Dryer Vent Cleaning", "The vent also has damage.", "Cleaning + Assessment", zip, "Have Dryer", "No", "1-Story", "Electric", "Standard", "Dries in one normal cycle", "No signs", "Accept"],
-  emergency: (zip) => ["Emergency Clog / Overheating", "No, it's turned off now", "Possible nest or blockage", zip, "1-Story Home", "Electric Dryer", "Emergency Same-Day · $349", "Accept"],
+  cleaning: (who) => [...CLEANING_TO_ADDRESS, serviceAddress(who), "Accept & Continue"],
+  assessment: (who) => [...ASSESSMENT_TO_ADDRESS, serviceAddress(who)],
+  bundle: (who) => ["Dryer Vent Cleaning", "The vent also has damage.", "Cleaning + Assessment", serviceAddress(who), "Have Dryer", "No", "1-Story", "Electric", "Standard", "Dries in one normal cycle", "No signs", "Accept"],
 };
 
 /** The Supabase REST adapter, talking to an in-process Postgres through public.bob_exec. */
@@ -285,10 +288,10 @@ export async function harness(t, { ready = true, config = {}, jobber: jobberOpts
     return r.data;
   };
   /** Chat until the service is accepted (the contact step). */
-  const accept = async (route = "cleaning", zip = contact.zip) => {
+  const accept = async (route = "cleaning", who = contact) => {
     const token = await fresh();
     let r;
-    for (const m of FLOWS[route](zip)) r = await chat(token, m);
+    for (const m of FLOWS[route](who)) r = await chat(token, m);
     assert.equal(r.action, "contact", `expected the contact step, got: ${r.reply}`);
     return token;
   };
@@ -310,7 +313,7 @@ export async function harness(t, { ready = true, config = {}, jobber: jobberOpts
     return r;
   };
   const prepare = async (route = "cleaning", who = contact) => {
-    const token = await accept(route, who.zip);
+    const token = await accept(route, who);
     await contactAndVerify(token, who);
     return token;
   };
