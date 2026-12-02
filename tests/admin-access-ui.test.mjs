@@ -36,6 +36,26 @@ test('initial navigation selects first allowed page while explicit denied and un
  assert.equal(permissions.canViewTab(undefined,'appointments'),false);
 });
 
+test('the API cost report is available only to a named Master Admin',()=>{
+ const master={role:'master'};
+ assert.equal(access.initialAdminTab('?tab=api-costs',master),'api-costs');
+ assert.equal(permissions.canViewTab(master,'api-costs'),true);
+ for(const principal of [undefined,{role:'legacy'},member(permissions.PERMISSION_KEYS)]) {
+  assert.equal(permissions.canViewTab(principal,'api-costs'),false);
+ }
+});
+
+test('the cost report displays provider groups and keeps unknown charges distinct from zero',async()=>{
+ const {CostReport}=await load('ApiCostsPage.tsx',{'./DashboardContext':{},'../lib/api':{},'./ui':ui});
+ const totals={calls:3,estimatedUsd:0.000019,actualUsd:null,unpricedCalls:2};
+ const row={provider:'openai',operation:'interpret',model:'test-model',units:{inputTokens:150},calls:1,estimatedUsd:0.000019,actualUsd:null,unpricedCalls:0};
+ const render=rows=>renderToStaticMarkup(React.createElement(CostReport,{report:{month:'2026-12',rows,totals}}));
+ const html=render([row,{...row,provider:'twilio',operation:'sms',model:null,units:{messages:2},estimatedUsd:null,actualUsd:0,calls:2,unpricedCalls:2}]);
+ assert.match(html,/OpenAI/); assert.match(html,/Twilio/); assert.match(html,/150 input tokens/);
+ assert.match(html,/\$0\.000019/); assert.match(html,/\$0\.00</); assert.match(html,/>—</);
+ assert.match(render([]),/No API usage was recorded for December 2026/);
+});
+
 test('sparse config patch includes only changed nested leaves and preserves hidden or redacted settings',()=>{
  const before={version:4,phone:'Synthetic office',messageTemplates:{confirmationEmailBody:'old'},integrations:{sms:false},serviceZips:['12345'],bookingOwnerSmsPhone:'private'};
  const draft=structuredClone(before);draft.messageTemplates.confirmationEmailBody='new';

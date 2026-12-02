@@ -9,14 +9,14 @@ const sid = (prefix, digit = "a") => prefix + digit.repeat(32);
 const env = { TWILIO_ACCOUNT_SID: sid("AC"), TWILIO_API_KEY_SID: sid("SK"), TWILIO_API_KEY_SECRET: "fake-test-secret", TWILIO_VERIFY_SERVICE_SID: sid("VA"), TWILIO_MESSAGING_SERVICE_SID: sid("MG"), TWILIO_SMS_SENDER_APPROVED: "true" };
 const reply = (data, status = 200) => new Response(JSON.stringify(data), { status });
 function harness(data = { sid: sid("VE"), status: "pending" }, overrides = {}) {
-  const calls = [];
-  const twilio = createTwilio({ env: { ...env, ...overrides }, fetchImpl: async (url, init) => { calls.push({ url, ...init, form: new URLSearchParams(init.body) }); return reply(data); } });
-  return { twilio, calls };
+  const calls = [], usage = [];
+  const twilio = createTwilio({ env: { ...env, ...overrides }, recordUsage: event => usage.push(event), fetchImpl: async (url, init) => { calls.push({ url, ...init, form: new URLSearchParams(init.body) }); return reply(data); } });
+  return { twilio, calls, usage };
 }
 
 for (const [channel, to] of [["sms", "+16235550100"], ["email", "customer@example.com"]]) {
   test(`Verify ${channel} uses the selected destination and attached service`, async () => {
-    const { twilio, calls } = harness();
+    const { twilio, calls, usage } = harness();
     assert.deepEqual(await twilio.sendVerification({ to, channel }), { sid: sid("VE"), status: "pending" });
     assert.equal(calls.length, 1);
     const call = calls[0];
@@ -26,14 +26,31 @@ for (const [channel, to] of [["sms", "+16235550100"], ["email", "customer@exampl
     assert.equal(call.redirect, "error");
     assert.ok(call.signal instanceof AbortSignal);
     assert.equal(JSON.stringify(twilio).includes("secret"), false);
+    assert.deepEqual(usage, [{ provider: "twilio", operation: `verify_${channel}`, units: { requests: 1 }, estimatedUsd: null }]);
   });
 }
 
 test("verification checks bind to the stored VE SID, not a new destination", async () => {
-  const { twilio, calls } = harness({ sid: sid("VE"), status: "approved" });
+  const { twilio, calls, usage } = harness({ sid: sid("VE"), status: "approved" });
   assert.deepEqual(await twilio.checkVerification({ sid: sid("VE"), code: "123456", to: "attacker@example.com" }), { sid: sid("VE"), status: "approved" });
   assert.equal(calls[0].url.endsWith("/VerificationCheck"), true);
   assert.deepEqual(Object.fromEntries(calls[0].form), { VerificationSid: sid("VE"), Code: "123456" });
+  assert.deepEqual(usage, [{ provider: "twilio", operation: "verify_check", units: { requests: 1, verifications: 1 }, estimatedUsd: null }]);
+});
+
+test("SMS records known segments and USD charges, leaving unknown or other currencies unpriced", async () => {
+  for (const [pricing, expected] of [
+    [{ price: "-0.01580", price_unit: "USD", num_segments: "2" }, { segments: 2, actualUsd: 0.0158 }],
+    [{ price: null, price_unit: "USD", num_segments: "0" }, {}],
+    [{ price: "-0.01", price_unit: "EUR" }, {}],
+    [{ price: "", price_unit: "USD" }, {}],
+    [{ price: "0.00", price_unit: "USD", num_segments: "1" }, { segments: 1, actualUsd: 0 }],
+  ]) {
+    const { twilio, usage } = harness({ sid: sid("SM"), status: "queued", ...pricing });
+    await twilio.sendSms("+16235550100", "Booking test");
+    const { segments, ...amount } = expected;
+    assert.deepEqual(usage, [{ provider: "twilio", operation: "sms", units: { requests: 1, messages: 1, ...(segments ? { segments } : {}) }, estimatedUsd: null, ...amount }]);
+  }
 });
 
 test("pending is not treated as successful verification", async () => {

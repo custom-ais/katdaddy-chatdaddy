@@ -5,6 +5,7 @@ import { DashboardProvider, useDashboard, type Snapshot } from './DashboardConte
 import { Header, type Tab } from './Header';
 import { AppointmentManager } from './AppointmentManager';
 import { AnalyticsDashboard } from './AnalyticsDashboard';
+import { ApiCostsPage } from './ApiCostsPage';
 import { InboxPage } from './InboxPage';
 import { ActivityLogPage } from './ActivityLogPage';
 import { SettingsPage } from './SettingsPage';
@@ -139,6 +140,7 @@ function Dashboard({ onSignedOut, focusApproval }: { onSignedOut: () => void; fo
         {allowed && tab === 'appointments' && <AppointmentManager />}
         {allowed && tab === 'inbox' && <InboxPage focusApproval={focusApproval} />}
         {allowed && tab === 'analytics' && <AnalyticsDashboard onNavigateToAppointments={() => choose('appointments')} />}
+        {allowed && tab === 'api-costs' && <ApiCostsPage />}
         {allowed && tab === 'activity' && <ActivityLogPage />}
         {allowed && tab === 'bot' && <BotPreview />}
         {allowed && tab === 'users' && <UsersPage />}

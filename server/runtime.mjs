@@ -29,18 +29,19 @@ export async function bobRuntime(env = process.env) {
   instance ??= (async () => {
     const db = timedDb(await createDb(env));
     const store = createStore(db);
+    const recordUsage = store.recordApiUsage;
     const controls = createIntegrationControls({ store });
     // Every provider call is timed per request (see timing.mjs).
     const timedFetch = (kind, fetchImpl) => (input, init) => measure(kind, () => fetchImpl(input, init));
     const { jobber, geo, twilio: gatedTwilio, sendgrid: gatedSendgrid } = controlProviders({
       controls,
-      sendgrid: createSendGrid({ env, fetchImpl: timedFetch('email', controls.fetchFor('email')) }),
+      sendgrid: createSendGrid({ env, recordUsage, fetchImpl: timedFetch('email', controls.fetchFor('email')) }),
       jobber: createJobber({ store, env, fetchImpl: timedFetch('jobber', controls.fetchFor('jobber')) }),
-      geo: createGeo({ cache: store, googleKey: env.GOOGLE_MAPS_API_KEY || '', fetchImpl: timedFetch('google', controls.fetchFor('maps')) }),
-      twilio: createTwilio({ env, fetchImpl: timedFetch('twilio', controls.fetchFor(input => String(input).startsWith('https://verify.twilio.com/') ? 'verification' : 'sms')) }),
+      geo: createGeo({ cache: store, recordUsage, googleKey: env.GOOGLE_MAPS_API_KEY || '', fetchImpl: timedFetch('google', controls.fetchFor('maps')) }),
+      twilio: createTwilio({ env, recordUsage, fetchImpl: timedFetch('twilio', controls.fetchFor(input => String(input).startsWith('https://verify.twilio.com/') ? 'verification' : 'sms')) }),
     });
     const scheduler = createScheduler({ store, jobber, geo });
-    const rawAssistant = createAssistant({ env, fetchImpl: async (input, init) => {
+    const rawAssistant = createAssistant({ env, recordUsage, fetchImpl: async (input, init) => {
       const config = await store.config();
       const provider = String(input).startsWith('https://api.openai.com/') ? 'openai' : 'gemini';
       if (config.aiAssistant === false || (config.aiProvider || 'gemini') !== provider) throw new Error('Smart chat is disabled or its selected provider changed.');
