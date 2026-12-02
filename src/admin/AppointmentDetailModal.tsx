@@ -28,10 +28,17 @@ const EMAIL_WHY: Record<string, string> = {
   provider_request_failed: "SendGrid didn't confirm it",
 };
 
-export function AppointmentDetailModal({ appointment: a, onClose }: { appointment: Appointment; onClose: () => void }) {
-  const { data, mutate, can } = useDashboard();
+export function canReviewJobberCancellation(a: Appointment | undefined) {
+  return a?.status === 'confirmed' && a.source === 'ai_bot' && Boolean(a.jobber?.jobId && a.jobber?.visitId);
+}
+
+export function AppointmentDetailModal({ appointment: a, onClose, reviewCancellation = false }: { appointment: Appointment; onClose: () => void; reviewCancellation?: boolean }) {
+  const { data, mutate, can, refresh } = useDashboard();
   const canManage = can('appointments.view') && can('appointments.manage'), canSend = can('appointments.view') && can('appointments.send'), canViewFinance = can('finance.view');
   const linked = isLinked(a);
+  const cancelledInJobber = linked && a.status === 'cancelled';
+  const canRecordCancellation = data.access?.role === 'master' && canReviewJobberCancellation(a);
+  const [verifiedRevision, setVerifiedRevision] = useState<number | null>(null);
   const [status, setStatus] = useState(a.status);
   const [urgency, setUrgency] = useState(a.urgency || 'normal');
   const [technicianId, setTechnicianId] = useState(a.technicianId);
@@ -51,7 +58,7 @@ export function AppointmentDetailModal({ appointment: a, onClose }: { appointmen
   const save = () => run(() => {
     if (!can('appointments.view') || !can('appointments.manage')) return Promise.reject(new Error('You have view-only access to appointments.'));
     const body: any = { revision: a.revision, urgency, ...(can('finance.view') ? { notes } : {}) };
-    if (status !== a.status) body.status = status;
+    if (!cancelledInJobber && status !== a.status) body.status = status;
     if (!linked && technicianId !== a.technicianId) body.technicianId = technicianId;
     if (!linked && fromLocalInput(scheduledAt) !== new Date(a.scheduledAt).toISOString()) body.scheduledAt = fromLocalInput(scheduledAt);
     if (before || after) body.airflowReadings = { beforeCfm: before ? Number(before) : null, afterCfm: after ? Number(after) : null };
@@ -64,6 +71,13 @@ export function AppointmentDetailModal({ appointment: a, onClose }: { appointmen
   const resend = () => {
     if (!can('appointments.view') || !can('appointments.send')) return;
     return run(() => mutate(`/api/admin/appointments/${encodeURIComponent(a.id)}/confirmation`, {}, 'POST', 'Confirmation request processed — check notification status'));
+  };
+  const recordCancellation = () => {
+    if (busy || !canRecordCancellation || verifiedRevision !== a.revision) return;
+    return run(async () => {
+      await mutate('/api/admin/billing/confirm-cancellation', { appointmentId: a.id, revision: a.revision, verified: true }, 'POST', 'Jobber cancellation recorded');
+      await refresh();
+    });
   };
   const sms = a.notifications?.sms, email = a.notifications?.email;
   const smsWhy = SMS_WHY[a.notifications?.smsReason || ''] || '', emailWhy = EMAIL_WHY[a.notifications?.emailReason || ''] || '';
@@ -108,12 +122,12 @@ export function AppointmentDetailModal({ appointment: a, onClose }: { appointmen
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-200/80">
         <Field label="Status">
-          <select className={inputClass} value={status} disabled={!canManage || busy} onChange={(e) => setStatus(e.target.value as any)}>
+          <select className={inputClass} value={cancelledInJobber ? a.status : status} disabled={!canManage || busy || cancelledInJobber} onChange={(e) => setStatus(e.target.value as any)}>
             <option value="confirmed">Scheduled</option>
             <option value="in_progress">In progress (tech on site)</option>
             <option value="completed">Completed</option>
             <option value="action_needed">Action needed</option>
-            <option value="cancelled" disabled={linked}>Cancelled{linked ? ' — cancel in Jobber' : ''}</option>
+            <option value="cancelled" disabled={linked}>Cancelled{linked && a.status !== 'cancelled' ? ' — cancel in Jobber' : ''}</option>
           </select>
         </Field>
         <Field label="Urgency">
@@ -181,6 +195,15 @@ export function AppointmentDetailModal({ appointment: a, onClose }: { appointmen
       </Field>
       <p className="text-xs text-slate-500 flex items-center gap-2"><FileText size={14} />Confirmation: text {sms || 'not sent'}{smsWhy ? ` (${smsWhy})` : ''} · email {email || 'not sent'}{emailWhy ? ` (${emailWhy})` : ''}</p>
       <p className="text-xs text-slate-500">Email “accepted” means the provider accepted the request, not confirmed delivery. “rejected” means it was rejected; “failed_or_uncertain” requires office review before any further contact. An email already attempted is not resent automatically, including from this button. Texts may be resent when enabled and consented.</p>
+      {canRecordCancellation && <details open={reviewCancellation || undefined} className="rounded-2xl border border-slate-200 p-4">
+        <summary className="cursor-pointer text-sm font-bold text-slate-800">Record a cancellation verified in Jobber</summary>
+        <p className="mt-3 text-sm text-slate-600">Confirm in Jobber that the customer cancelled the original booking. ChatDaddy checks the linked Jobber record before updating the appointment and billing.</p>
+        <label className="my-3 flex items-start gap-2 text-sm font-semibold text-slate-700">
+          <input className="mt-1 accent-orange-500" type="checkbox" autoFocus={reviewCancellation} checked={verifiedRevision === a.revision} disabled={busy} onChange={event => setVerifiedRevision(event.target.checked ? a.revision : null)} />
+          Our office verified in Jobber that the original booking was cancelled.
+        </label>
+        <button type="button" className={secondaryButton} disabled={busy || verifiedRevision !== a.revision} onClick={recordCancellation}>Record verified cancellation</button>
+      </details>}
       {error && <ErrorNote>{error}</ErrorNote>}
     </Modal>
   );

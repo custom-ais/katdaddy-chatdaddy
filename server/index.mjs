@@ -6,6 +6,8 @@ import { createReadStream, existsSync, statSync } from "node:fs";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bobRuntime } from "./runtime.mjs";
+import { Readable } from "node:stream";
+import { webhookHandler } from "../api/jobber-events.mjs";
 
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const DIST = join(ROOT, "dist");
@@ -24,10 +26,18 @@ function serveStatic(req, res) {
 }
 
 const port = Number(process.env.PORT || 3000);
+const receiveJobber = webhookHandler({ background: () => {} }); // Local Node keeps background promises running.
 http
   .createServer(async (req, res) => {
     if (!req.url.startsWith("/api/")) return serveStatic(req, res);
     try {
+      const url = new URL(req.url, "http://localhost");
+      if (url.pathname === "/api/jobber/webhook") {
+        const body = req.method === "POST" ? Readable.toWeb(req) : undefined;
+        const result = await receiveJobber(new Request(url, { method: req.method, headers: req.headers, body, duplex: "half" }));
+        res.writeHead(result.status, { "Cache-Control": "no-store" });
+        return res.end();
+      }
       const { handle } = await bobRuntime();
       await handle(req, res);
     } catch (error) {

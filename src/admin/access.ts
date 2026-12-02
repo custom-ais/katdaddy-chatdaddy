@@ -2,7 +2,7 @@ import { canViewTab, canViewSettings } from '../../shared/admin-permissions.mjs'
 import type { AdminPrincipal } from './DashboardContext';
 import type { Tab } from './Header';
 
-export const ADMIN_TABS: Tab[] = ['appointments', 'inbox', 'analytics', 'api-costs', 'activity', 'bot', 'settings', 'users'];
+export const ADMIN_TABS: Tab[] = ['appointments', 'inbox', 'analytics', 'billing', 'api-costs', 'activity', 'bot', 'settings', 'users'];
 export function firstAllowedTab(principal: AdminPrincipal | undefined): Tab | null {
   return ADMIN_TABS.find(tab => canViewTab(principal, tab)) || null;
 }

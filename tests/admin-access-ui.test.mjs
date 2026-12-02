@@ -36,13 +36,24 @@ test('initial navigation selects first allowed page while explicit denied and un
  assert.equal(permissions.canViewTab(undefined,'appointments'),false);
 });
 
-test('the API cost report is available only to a named Master Admin',()=>{
+test('the API cost and billing reports are available only to a named Master Admin',()=>{
  const master={role:'master'};
- assert.equal(access.initialAdminTab('?tab=api-costs',master),'api-costs');
- assert.equal(permissions.canViewTab(master,'api-costs'),true);
- for(const principal of [undefined,{role:'legacy'},member(permissions.PERMISSION_KEYS)]) {
-  assert.equal(permissions.canViewTab(principal,'api-costs'),false);
+ for(const report of ['api-costs','billing']) {
+  assert.equal(access.initialAdminTab('?tab='+report,master),report);
+  assert.equal(permissions.canViewTab(master,report),true);
+  for(const principal of [undefined,{role:'legacy'},member(permissions.PERMISSION_KEYS)]) {
+   assert.equal(permissions.canViewTab(principal,report),false);
+  }
  }
+});
+
+test('itemized billing shows prior-cycle credits alongside same-cycle cancellations',async()=>{
+ const {BillingStatement}=await load('BillingPage.tsx',{'../lib/api':{},'./DashboardContext':{},'./AppointmentDetailModal':{},'./ui':ui});
+ const totals={bookingCount:0,cancelledCount:1,creditCount:1,bookedRevenueCents:0,creditedRevenueCents:17900,netRevenueCents:-17900,commissionCents:0,creditCents:1200,amountDueCents:-1200};
+ const base={customerName:'Synthetic customer',service:'Premium',bookedAt:'2026-11-01T18:00:00Z',scheduledAt:'2026-11-22T18:00:00Z',cancelledAt:'2026-11-18T18:00:00Z'};
+ const lines=[{...base,type:'credit',appointmentId:'OLD',originalPeriod:'2026-10-15',revenueCents:-17900,commissionCents:-1200},{...base,type:'cancelled',appointmentId:'NEW',revenueCents:0,commissionCents:0}];
+ const html=renderToStaticMarkup(React.createElement(BillingStatement,{statement:{period:'2026-11-15',startDate:'2026-11-15',endDateExclusive:'2026-12-15',lines,totals}}));
+ for(const text of ['Credit balance','Oct 15, 2026','Cancellation credit','Cancelled','-$12.00','$0.00','OLD','NEW']) assert.ok(html.includes(text),text);
 });
 
 test('the cost report displays provider groups and keeps unknown charges distinct from zero',async()=>{

@@ -65,7 +65,9 @@ const REQUESTS = [
   ["POST", /^\/api\/requests$/, "customer", "send a message to the office", "sent a message to the office"],
   ["GET", /^\/api\/address\//, "customer", "look up their address", "looked up their address"],
   ["GET", /^\/api\/public\/config$/, "customer", "open BOB", "opened BOB"],
+  ["POST", /^\/api\/jobber\/webhook$/, "jobber", "send a booking update", "sent a booking update"],
   ["*", /^\/api\/jobber\//, "team", "connect Jobber", "connected Jobber"],
+  ["GET", /^\/api\/maintenance\/billing$/, "system", "check billing and Jobber cancellations", "checked billing and Jobber cancellations"],
   ["POST", /^\/api\/admin\/login$/, "team", "sign in to the dashboard", "signed in to the dashboard"],
   ["POST", /^\/api\/admin\/logout$/, "team", "sign out of the dashboard", "signed out of the dashboard"],
   ["POST", /^\/api\/admin\/password$/, "team", "change their password", "changed their password"],
@@ -87,6 +89,11 @@ const REQUESTS = [
   ["GET", /^\/api\/admin\/jobber\/connect$/, "team", "connect Jobber", "started connecting Jobber"],
   ["POST", /^\/api\/admin\/jobber\/client-hub/, "team", "save the Jobber Client Hub link", "saved the Jobber Client Hub link"],
   ["POST", /^\/api\/admin\/booking-report\/test$/, "team", "send a test booking report", "sent a test booking report"],
+  ["GET", /^\/api\/admin\/billing$/, "team", "view booking commissions", "viewed booking commissions"],
+  ["PATCH", /^\/api\/admin\/billing$/, "team", "change the billing cycle start day", "changed the billing cycle start day"],
+  ["POST", /^\/api\/admin\/billing\/confirm-cancellation$/, "team", "confirm a cancellation reviewed in Jobber", "confirmed a cancellation reviewed in Jobber"],
+  ["GET", /^\/api\/admin\/billing\/statement$/, "team", "view a billing statement", "viewed a billing statement"],
+  ["GET", /^\/api\/admin\/billing\/csv$/, "team", "download billed appointments", "downloaded billed appointments"],
   ["POST", /^\/api\/admin\/(?:connections\/refresh|integration-accounts)$/, "team", "refresh connection status", "refreshed connection status"],
   ["POST", /^\/api\/admin\/templates\/preview$/, "team", "preview a message template", "previewed a message template"],
   ["POST", /^\/api\/admin\/owner-sms-consent$/, "team", "update the owner's text alert permission", "updated the owner's text alert permission"],
@@ -96,7 +103,7 @@ const REQUESTS = [
   ["POST", /^\/api\/admin\/invitations\/[^/]+\/revoke$/, "team", "cancel an invitation", "cancelled an invitation"],
   ["*", /^\/api\/admin\//, "team", "use the dashboard", "used the dashboard"],
 ];
-const WHO = { customer: "a customer", team: "a team member" };
+const WHO = { customer: "a customer", team: "a team member", system: "ChatDaddy", jobber: "Jobber" };
 
 function requestAction(method, path) {
   const m = str(method).toUpperCase(), p = str(path);

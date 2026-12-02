@@ -5,9 +5,12 @@
   "outputDirectory": "dist",
   "regions": ["pdx1"],
   "functions": {
-    "api/bob.mjs": { "maxDuration": 60 }
+    "api/bob.mjs": { "maxDuration": 60 },
+    "api/jobber-events.mjs": { "maxDuration": 60 }
   },
+  "crons": [{ "path": "/api/maintenance/billing", "schedule": "5 7 * * *" }],
   "rewrites": [
+    { "source": "/api/jobber/webhook", "destination": "/api/jobber-events" },
     { "source": "/api/(.*)", "destination": "/api/bob" },
     { "source": "/chat", "destination": "/index.html" },
     { "source": "/admin", "destination": "/index.html" },

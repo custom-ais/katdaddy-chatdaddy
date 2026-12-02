@@ -82,6 +82,7 @@ test("every confirmed ChatDaddy booking emails bookings@custom-ais.com once, num
   assert.match(sent[0].subject, /^ChatDaddy booking #1 in /);
   assert.match(sent[1].subject, /^ChatDaddy booking #2 in .*Second Customer/);
   assert.match(sent[1].text, /commission \$24 \(2 × \$12\)/);
+  assert.match(sent[1].text, /Billing cycle beginning 2026-09-15 · 2 billable bookings .* net commission \$24/);
   assert.match(sent[1].text, /revenue \$358/, "running revenue: two $179 cleanings");
   const kv = await h.store.kvGet(`email-notification:booking_report:${second.data.receipt.id}`);
   assert.equal(kv.status, "accepted");

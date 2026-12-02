@@ -36,6 +36,18 @@ test('missing assignment refuses every provider call and mutation', async () => 
   assert.equal(h.calls.length, 0);
 });
 
+test('cancellation reconciliation queries the connected account, all visit states and scoped DELETE history', async () => {
+  const empty = { id: "JOB", visitGenerationInProgress: false, visitReschedulingInProgress: false, visits: { nodes: [], pageInfo: { hasNextPage: false } } };
+  const audit = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+  const h = harness({ BobCancellationJob: { account: { id: "A" }, job: empty }, BobBookingDeletionAudit: { account: { id: "A" }, jobAuditEvents: audit } });
+  assert.deepEqual(await h.api.readCancellationJob("JOB"), { accountId: "A", job: empty });
+  assert.deepEqual(await h.api.readDeletionAudit("JOB", "cursor-2"), { accountId: "A", audit });
+  assert.deepEqual(h.calls.map(call => call.variables), [{ id: "JOB" }, { id: "JOB", cursor: "cursor-2" }]);
+  assert.match(h.calls[1].query, /jobAuditEvents\(.*eventType: "DELETE"/);
+  h.responses.BobCancellationJob = { account: { id: "A" }, job: { ...empty, visits: null } };
+  await assert.rejects(h.api.readCancellationJob("JOB"), /incomplete/);
+});
+
 test('a user outside the connected account prevents creation mutations', async () => {
   const h = harness();
   await assert.rejects(h.api.createScheduledJob({ ...options, jobberUserId: 'UNKNOWN' }), { code: 'JOBBER_ASSIGNMENT_INVALID' });
