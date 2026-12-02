@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { note, oncePerRequest, forgetPerRequest } from "./timing.mjs";
+import { ensureJobberCancellationSubscriptions } from "./jobber-subscriptions.mjs";
 // Jobber GraphQL integration for BOB the Booking Bot (Jobber app: "BOB the Booking Bot").
 //
 // - OAuth: tokens live in BOB's database. Refresh tokens ROTATE (each refresh returns a
@@ -300,6 +301,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
           end,
           allDay: Boolean(n.allDay),
           jobberUserIds: (n.assignedUsers?.nodes || []).map((u) => u.id),
+          ...(n.job?.id ? { jobId: n.job.id } : {}),
           jobNumber: n.job?.jobNumber ?? null,
           address: addressLine(n.job?.property?.address),
         });
@@ -588,6 +590,35 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
     return { id: data.account.id, name: data.account.name, verified: true, checkedAt: Date.now() };
   }
 
+  // Fresh, account-bound evidence for cancellation reconciliation. Even an
+  // unscheduled or completed replacement visit means removal is ambiguous.
+  async function readCancellationJob(jobId) {
+    const data = await gql(`query BobCancellationJob($id: EncodedId!) {
+      account { id } job(id: $id) {
+        id visitGenerationInProgress visitReschedulingInProgress
+        visits(first: 1) { nodes { id isComplete visitStatus startAt endAt } pageInfo { hasNextPage } }
+      }
+    }`, { id: jobId });
+    const job = data?.job;
+    if (!data?.account?.id || job === undefined || (job !== null && (
+      job.id !== jobId || typeof job.visitGenerationInProgress !== "boolean" || typeof job.visitReschedulingInProgress !== "boolean" ||
+      !Array.isArray(job.visits?.nodes) || typeof job.visits?.pageInfo?.hasNextPage !== "boolean"
+    ))) throw new Error("Jobber returned incomplete booking cancellation information.");
+    return { accountId: data.account.id, job };
+  }
+
+  async function readDeletionAudit(jobId, cursor) {
+    const data = await gql(`query BobBookingDeletionAudit($id: EncodedId!, $cursor: String) {
+      account { id } jobAuditEvents(first: 50, after: $cursor, filter: {jobId: $id, eventType: "DELETE", sortDirection: DESCENDING}) {
+        nodes { targetId targetType eventType performedAt targetChanges }
+        pageInfo { hasNextPage endCursor }
+      }
+    }`, { id: jobId, cursor });
+    const audit = data?.jobAuditEvents;
+    if (!data?.account?.id || !Array.isArray(audit?.nodes) || typeof audit.pageInfo?.hasNextPage !== "boolean") throw new Error("Jobber returned incomplete deletion history.");
+    return { accountId: data.account.id, audit };
+  }
+
   /**
    * The connected Jobber company ({ id, name }), looked up once per connection and remembered
    * (connecting or disconnecting starts a new connection). null when Jobber isn't connected.
@@ -730,7 +761,12 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
       throw Object.assign(new Error("One uniquely matching Jobber visit with the expected time and technician could not be confirmed."), { code: "JOBBER_VISIT_UNVERIFIED" });
     }
     const readback = matches[0];
-    return { id: readback.id, ...(readback.jobNumber != null ? { jobNumber: readback.jobNumber } : {}), startAt: new Date(readback.start).toISOString(), endAt: new Date(readback.end).toISOString(), assignedUserIds: readback.jobberUserIds, assignmentVerified: true };
+    return {
+      id: readback.id, ...(readback.jobId ? { jobId: readback.jobId } : {}),
+      ...(readback.jobNumber != null ? { jobNumber: readback.jobNumber } : {}),
+      startAt: new Date(readback.start).toISOString(), endAt: new Date(readback.end).toISOString(),
+      assignedUserIds: readback.jobberUserIds, assignmentVerified: true,
+    };
   }
 
   /** Creates the job (no visits) and then its one scheduled visit. */
@@ -808,6 +844,9 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
     verifyAssignment,
     verifyScheduledVisit,
     accountIdentity,
+    readCancellationJob,
+    readDeletionAudit,
+    ensureCancellationSubscriptions: expectedOrigin => ensureJobberCancellationSubscriptions({ env, store, gql, connectedAccount, expectedOrigin }),
     connectedAccount,
     accountHas,
     accountIdentityRevision,

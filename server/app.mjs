@@ -44,6 +44,9 @@ import { withTiming, step, timingSummary, serverTimingHeader } from "./timing.mj
 // Booking-flow endpoints report where their time went (header, log line, BOB activity).
 const TIMED_PATHS = new Set(["/api/availability", "/api/holds", "/api/holds/extras", "/api/bookings", "/api/approvals", "/api/contact", "/api/verify/check"]);
 import { chatTurn } from "./chat.mjs";
+import { createBillingLedger } from './billing-ledger.mjs';
+import { billingStatementCsv, setBookingStatus } from './billing-statement.mjs';
+import { createCancellationSync } from './cancellation-sync.mjs';
 import { accountMatch, inOtherAccount, accountSwitchedAt, inboxInOtherAccount } from "./jobber-account.mjs";
 import { confirmationEmail, confirmationSms, approvalRequestText, afterHoursRequestSms, afterHoursRequestEmail } from "./messages.mjs";
 
@@ -104,7 +107,7 @@ async function readBody(req) {
 const APPROVAL_WINDOW = 30 * 60_000;
 const FAQ_STATUSES = ["approved", "draft"];
 
-export function createBobHandler({ store, jobber, geo, scheduler, assistant = null, twilio = null, sendgrid = null, integrationAccounts = null, connectionHealth = null, env = process.env, clock = () => Date.now() }) {
+export function createBobHandler({ store, jobber, geo, scheduler, assistant = null, twilio = null, sendgrid = null, integrationAccounts = null, connectionHealth = null, cancellationSync, env = process.env, clock = () => Date.now() }) {
   const rawStore = store;
   const adminAuth = createAdminAuth({ store: rawStore, clock });
   const adminScope = new AsyncLocalStorage();
@@ -132,7 +135,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
       }
     };
     if (key === 'kvSet' || key === 'kvDel') return async (entry, ...args) => {
-      if (/^(?:client-hub:|jobber:state:)/.test(String(entry))) await currentAdmin();
+      if (/^(?:client-hub:|jobber:state:|billing:)/.test(String(entry))) await currentAdmin();
       return target[key](entry, ...args);
     };
     if (guardedWrites.has(key)) return async (...args) => { await currentAdmin(); return target[key](...args); };
@@ -142,7 +145,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
     if (names.includes(key) && typeof target[key] === 'function') return async (...args) => { await currentAdmin(); return target[key](...args); };
     return Reflect.get(target, key);
   } });
-  jobber = guardProvider(jobber, ['ensureClientAndProperty', 'createScheduledJob', 'exchangeCode', 'disconnect', 'verifyScheduledVisit', 'verifyAssignment', 'listUsers']);
+  jobber = guardProvider(jobber, ['ensureClientAndProperty', 'createScheduledJob', 'exchangeCode', 'disconnect', 'verifyScheduledVisit', 'verifyAssignment', 'listUsers', 'readCancellationJob']);
   geo = guardProvider(geo, ['geocode', 'geocodeMany', 'serviceAreaSamples', 'driveMinutes']);
   twilio = guardProvider(twilio, ['sendSms', 'sendVerification', 'checkVerification']);
   sendgrid = guardProvider(sendgrid, ['sendEmail']);
@@ -209,11 +212,19 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
     return /^(?:off|none|false|)$/i.test(value) ? "" : value;
   };
   const commissionCents = Number.isInteger(Number(env.BOOKING_COMMISSION_CENTS)) && Number(env.BOOKING_COMMISSION_CENTS) >= 0 && env.BOOKING_COMMISSION_CENTS !== undefined && env.BOOKING_COMMISSION_CENTS !== "" ? Number(env.BOOKING_COMMISSION_CENTS) : COMMISSION_CENTS;
+  const billing = createBillingLedger({ store, commissionCents, clock });
+  const jobberSync = cancellationSync || createCancellationSync({ store, jobber, sendgrid, env, clock });
   const sendBookingReport = async (appointment, config) => {
     try {
       const to = bookingReportTo();
       if (!to || appointment.source !== "ai_bot" || appointment.status !== "confirmed") return { status: "skipped" };
-      const totals = bookingTotals(await store.appointments(), appointment, { commissionCents });
+      const appointments = await store.appointments();
+      if (appointments.some(a => a.id === appointment.id && a.status === 'cancelled')) return { status: 'skipped' };
+      const totals = bookingTotals(appointments, appointment, { commissionCents });
+      if (useSendGrid && sendgrid?.configured) {
+        const statement = await billing.report({ currentStatement: true });
+        totals.billingCycle = { start: statement.startDate, ...statement.totals };
+      }
       return await deliverEmailOnce({ store, kind: "booking_report", id: appointment.id, to, clock,
         enabled: true, configured: useSendGrid && Boolean(sendgrid?.configured),
         message: bookingReportEmail(appointment, totals, config),
@@ -891,16 +902,16 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         territory: territoryFor(contact.zip, data.location?.neighborhood || ""),
         package: q.name, packageId: q.package, serviceId: q.serviceId, lineItems: q.lineItems, addOns: data.addOns || {},
         price: q.totalCents / 100, servicePriceCents: q.priceCents, travelFeeCents: q.travelFeeCents,
-        route: data.route, status: "confirmed", scheduledAt: new Date(slot.start).toISOString(), durationMins: q.durationMins,
+        route: data.route, status: jobberMode(c) ? "confirming" : "confirmed", scheduledAt: new Date(slot.start).toISOString(), durationMins: q.durationMins,
         technicianId: slot.technicianId, technicianName: slot.technicianName, notes: contact.notes,
         concerns: [...(data.concerns || []), ...(data.notes || [])], property: data.property, smsConsent: contact.smsConsent,
         assessmentAccepted: data.bundleAccepted, urgency: q.package === "emergency" || afterHours ? "high" : "normal", source: "ai_bot", afterHours: Boolean(afterHours),
-        createdAt: new Date(clock()).toISOString(), revision: 1, scheduleSource: c.scheduleSource, jobber: null,
+        createdAt: new Date(clock()).toISOString(), bookedCommissionCents: commissionCents, revision: 1, scheduleSource: c.scheduleSource, jobber: null,
         phoneVerified: Boolean(verifyService.verified(data) && data.verifiedContact?.channel === 'sms'), overflow: Boolean(slot.overflow), sameDay: Boolean(slot.sameDay), travelZone: Boolean(data.travelZone),
         routeScore: slot.routeScore ?? null,
         approval: approval ? { id: approval.id, by: approval.decision?.by, at: approval.decision?.at } : null,
       };
-      if (!(await store.insertAppointment(appt, { session: token, idem, status: jobberMode(c) ? "confirming" : "confirmed" }))) {
+      if (!(await store.insertAppointment(appt, { session: token, idem }))) {
         fail(409, "Your booking is already being processed.");
       }
       if (jobberMode(c)) {
@@ -927,7 +938,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         }
       }
       if (!pending) {
-        appt.status = "confirmed";
+        setBookingStatus(appt, "confirmed", clock());
         await store.updateAppointment(appt);
       }
       await store.releaseHolds(token);
@@ -1004,6 +1015,22 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
       }
     }
     try {
+      if (method === 'GET' && pathname === '/api/maintenance/billing') {
+        if (!env.CRON_SECRET || !safeEqual(req.headers.authorization || '', 'Bearer ' + env.CRON_SECRET)) fail(401, 'Cron authorization required.');
+        await store.init();
+        // Run the close independently so a busy Jobber account cannot delay the invoice.
+        const tasks = await Promise.allSettled([
+          billing.report({ currentStatement: true }),
+          jobberSync.maintain(),
+          jobberSync.checkSubscriptions(),
+        ]);
+        if (tasks[0].status === 'rejected') fail(503, 'The billing statement could not be finalized.');
+        if (tasks[1].status === 'rejected') fail(503, 'Jobber booking reconciliation needs another pass.');
+        const { ownerEmailReady } = tasks[1].value;
+        if (tasks[2].status === 'rejected') return send(503, { ok: false, ownerEmailReady, jobberSubscriptions: 'needs_attention',
+          error: 'Jobber did not confirm the webhook subscriptions. Check the app in the Jobber Developer Center.' });
+        return send(200, { ok: true, ownerEmailReady, jobberSubscriptions: tasks[2].value?.state || 'skipped' });
+      }
       await store.init();
       if (Math.random() < 0.05) store.cleanup().catch(() => {});
       if (!pathname.startsWith("/api/")) fail(404, "Not found.");
@@ -1716,6 +1743,28 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         if (method === 'GET' && pathname === '/api/admin/api-costs') {
           return send(200, await store.apiCostsForMonth(url.searchParams.get('month') ?? undefined));
         }
+        if (method === 'POST' && pathname === '/api/admin/billing/confirm-cancellation') {
+          // Use the guarded provider and database for this named-user mutation.
+          const review = createCancellationSync({store,jobber,sendgrid,env,clock});
+          return send(200,await review.confirmReviewed(await readBody(req),req.adminPrincipal.id));
+        }
+        if (pathname === '/api/admin/billing' && ['GET','PATCH'].includes(method)) {
+          if (method === 'GET') return send(200, await billing.report());
+          const {cycleStartDay} = await readBody(req);
+          if (!Number.isInteger(cycleStartDay)) fail(400,'Enter a billing cycle start day.');
+          return send(200,await billing.report({changeDay:cycleStartDay}));
+        }
+        if (method === 'GET' && ['/api/admin/billing/statement','/api/admin/billing/csv'].includes(pathname)) {
+          const period = url.searchParams.get('period');
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(period || '')) fail(400,'Choose a billing period.');
+          const statement = await billing.report({period});
+          if (pathname.endsWith('/csv')) {
+            await currentAdmin();
+            response = {status:200, csv:billingStatementCsv(statement), filename:`ChatDaddy-appointments-${period}.csv`};
+            return;
+          }
+          return send(200,statement);
+        }
         if (method === "POST" && pathname === "/api/admin/booking-report/test") {
           await rate(req, "booking-report-test", 5, 600_000);
           const to = bookingReportTo();
@@ -2128,11 +2177,12 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
             try { verifiedVisit = await jobber.verifyScheduledVisit({ visitId, jobNumber: Number(number), start: Date.parse(a.scheduledAt), end: Date.parse(a.scheduledAt) + a.durationMins * 60_000, jobberUserId: tech.jobberUserId, alsoAssign: c.alsoAssignJobberUserIds || [] }); if (!verifiedVisit?.id) throw new Error("Missing verified visit ID"); }
             catch { fail(409, "Jobber has not verified this visit's time and technician. Keep it pending and correct the visit in Jobber."); }
             const account = await currentJobberAccount();
-            a.jobber = { ...(a.jobber || {}), jobNumber: Number(number), visitId: verifiedVisit.id, ...(account ? { accountId: account.id } : {}) };
+            a.jobber = { ...(a.jobber || {}), ...(verifiedVisit.jobId ? { jobId: verifiedVisit.jobId } : {}),
+              jobNumber: Number(number), visitId: verifiedVisit.id, ...(account ? { accountId: account.id } : {}) };
             a.jobberState = "resolved";
-            a.status = "confirmed";
+            setBookingStatus(a, "confirmed", clock());
             a.revision++;
-            await store.updateAppointment(a);
+            await store.updateAppointment(a, a.revision - 1);
             await notifyOwner(a, c);
             a.notifications = await sendConfirmations(a, c);
             await store.updateAppointment(a);
@@ -2175,14 +2225,14 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
             a.notes = b.notes;
           }
           if (b.urgency && ["normal", "elevated", "high"].includes(b.urgency)) a.urgency = b.urgency;
-          if (b.status) a.status = b.status;
+          if (b.status) setBookingStatus(a, b.status, clock());
           if (b.airflowReadings) {
             const r = b.airflowReadings;
             for (const k of ["beforeCfm", "afterCfm"]) if (r[k] != null && (!Number.isFinite(r[k]) || r[k] < 0 || r[k] > 2000)) fail(400, "Enter measured airflow values between 0 and 2,000.");
             a.airflowReadings = { beforeCfm: r.beforeCfm ?? null, afterCfm: r.afterCfm ?? null };
           }
           a.revision++;
-          await store.updateAppointment(a);
+          await store.updateAppointment(a, b.revision);
           await store.audit("appointment.updated", id);
           return send(200, await snapshot());
         }
@@ -2219,8 +2269,13 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         res.setHeader("Server-Timing", serverTimingHeader(timing));
         console.log(`[timing] ${req.method} ${path} ${response.status} ${timing.ms}ms ${JSON.stringify(timing)}`);
       }
-      res.writeHead(response.status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-      res.end(JSON.stringify(response.data));
+      if (response.csv !== undefined) {
+        res.writeHead(200, {'Content-Type':'text/csv; charset=utf-8','Content-Disposition':`attachment; filename="${response.filename}"`,'Cache-Control':'no-store'});
+        res.end(response.csv);
+      } else {
+        res.writeHead(response.status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(response.data));
+      }
     }
   }
 }

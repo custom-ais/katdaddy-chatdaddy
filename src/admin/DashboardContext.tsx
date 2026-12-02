@@ -14,7 +14,7 @@ export interface Appointment {
   technicianId: string; technicianName: string; notes?: string; urgency: 'normal' | 'elevated' | 'high'; source: 'ai_bot' | 'phone_dispatch';
   airflowReadings?: { beforeCfm: number | null; afterCfm: number | null }; createdAt: string; revision: number;
   lineItems?: { id?: string; name: string; cents: number }[]; route?: string; concerns?: string[]; property?: Record<string, any>;
-  jobber?: { jobNumber?: number; webUri?: string; visitId?: string | null } | null; jobberState?: string; jobberError?: string;
+  jobber?: { jobId?: string; jobNumber?: number; webUri?: string; visitId?: string | null } | null; jobberState?: string; jobberError?: string;
   approval?: { id: string; by: string; at: number } | null; overflow?: boolean; sameDay?: boolean; phoneVerified?: boolean;
   notifications?: { sms?: string; email?: string; smsReason?: string; emailReason?: string }; territory?: { city: string; zone: number; micro: string; corridor: string } | null; smsConsent?: boolean;
 }

@@ -11,7 +11,10 @@ const TZ = "America/Phoenix";
 const COUNTED = new Set(["confirmed", "in_progress", "completed"]);
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const cents = (a) => Math.round(Number(a?.price || 0) * 100);
+export const bookingValueCents = (a) => Math.round(Number(a?.price || 0) * 100);
+export const isBillableBooking = (a) => a?.source === "ai_bot" && COUNTED.has(a.status);
+export const bookingCommissionCents = (a, fallback = COMMISSION_CENTS) =>
+  Number.isSafeInteger(a?.bookedCommissionCents) && a.bookedCommissionCents >= 0 ? a.bookedCommissionCents : fallback;
 
 /** Arizona calendar keys for a time: day, Monday-start week, month and year. */
 function periods(ms) {
@@ -28,14 +31,15 @@ function periods(ms) {
 export function bookingTotals(appointments, appt, { commissionCents = COMMISSION_CENTS } = {}) {
   const at = Date.parse(appt.createdAt);
   const mine = periods(at);
-  const counted = (appointments || []).filter((a) => a && a.source === "ai_bot" && (a.id === appt.id || COUNTED.has(a.status)) && Number.isFinite(Date.parse(a.createdAt)));
-  if (!counted.some((a) => a.id === appt.id)) counted.push(appt);
+  // An appointment in the store can already be cancelled when an older copy reaches the mailer.
+  const byId = new Map([[appt.id, appt], ...(appointments || []).filter(Boolean).map(a => [a.id, a])]);
   // Up to and including this booking; bookings made at the same moment count together.
-  const upToThis = counted.filter((a) => Date.parse(a.createdAt) <= at);
-  const out = { commissionCents, jobCents: cents(appt), weekStart: mine.week, yearLabel: mine.year };
+  const upToThis = [...byId.values()].filter((a) => isBillableBooking(a) && Date.parse(a.createdAt) <= at);
+  const out = { commissionCents: bookingCommissionCents(appt, commissionCents), jobCents: bookingValueCents(appt), weekStart: mine.week, yearLabel: mine.year };
   for (const key of ["week", "month", "year"]) {
     const same = upToThis.filter((a) => periods(Date.parse(a.createdAt))[key] === mine[key]);
-    out[key] = { number: same.length, revenueCents: same.reduce((n, a) => n + cents(a), 0), commissionCents: same.length * commissionCents };
+    out[key] = { number: same.length, revenueCents: same.reduce((n, a) => n + bookingValueCents(a), 0), commissionCents: same.reduce((n, a) => n + bookingCommissionCents(a, commissionCents), 0) };
+    if (key === "month" && same.some(a => bookingCommissionCents(a, commissionCents) !== out.commissionCents)) out.monthRatesVary = true;
   }
   return out;
 }
@@ -76,6 +80,9 @@ export function bookingReportEmail(appt, totals, config = {}) {
   ].filter(([, v]) => v && String(v).trim());
 
   const subject = `ChatDaddy booking #${t.month.number} in ${monthName}: ${appt.customerName} · ${appt.package} (${money(t.jobCents)})`;
+  const monthCalculation = t.monthRatesVary ? "" : `${t.month.number} × ${money(t.commissionCents)}`;
+  const cycle = t.billingCycle;
+  const invoiceTotal = cycle && `Billing cycle beginning ${cycle.start} · ${cycle.bookingCount} billable bookings · ${money(cycle.creditCents)} in cancellation credits · net commission ${money(cycle.amountDueCents)}`;
 
   const stat = (label, number, revenue, commission) => `<td width="33%" style="padding:6px" valign="top"><div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:12px">
 <div style="font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#64748b;font-weight:700">${esc(label)}</div>
@@ -96,8 +103,9 @@ ${stat(`Week of ${weekLabel}`, t.week.number, t.week.revenueCents, t.week.commis
 ${stat(monthName, t.month.number, t.month.revenueCents, t.month.commissionCents)}
 ${stat(t.yearLabel, t.year.number, t.year.revenueCents, t.year.commissionCents)}
 </tr></table>
-<div style="font-size:13px;color:#475569;padding:6px 6px 0">Commission: ${money(t.commissionCents)} per appointment. ${monthName} so far: <b>${t.month.number} × ${money(t.commissionCents)} = ${money(t.month.commissionCents)}</b>.</div></td></tr>
+<div style="font-size:13px;color:#475569;padding:6px 6px 0">This booking's commission: ${money(t.commissionCents)}. ${monthName} so far: <b>${monthCalculation ? monthCalculation + " = " : ""}${money(t.month.commissionCents)}</b>.</div></td></tr>
 <tr><td style="padding:0 26px 26px;font-size:14px;line-height:1.5">
+${invoiceTotal ? '<p>' + esc(invoiceTotal) + '</p>' : ''}
 ${head("Job")}${table(job)}
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:8px">${items.map(([n, c]) => `<tr><td style="padding:5px 0;color:#475569">${esc(n)}</td><td style="padding:5px 0;text-align:right;color:#0f172a">${money(c)}</td></tr>`).join("")}
 <tr><td style="padding:8px 0;border-top:1px solid #e2e8f0;font-weight:800">Job value</td><td style="padding:8px 0;border-top:1px solid #e2e8f0;text-align:right;font-weight:800">${money(t.jobCents)}</td></tr></table>
@@ -110,8 +118,9 @@ ${home.length ? `${head("Home details")}${table(home)}` : ""}
     `New ChatDaddy booking: ${appt.customerName} · ${appt.package} · ${money(t.jobCents)}`,
     "",
     `This week (from ${weekLabel}): booking #${t.week.number} · revenue ${money(t.week.revenueCents)} · commission ${money(t.week.commissionCents)}`,
-    `${monthName}: booking #${t.month.number} · revenue ${money(t.month.revenueCents)} · commission ${money(t.month.commissionCents)} (${t.month.number} × ${money(t.commissionCents)})`,
+    `${monthName}: booking #${t.month.number} · revenue ${money(t.month.revenueCents)} · commission ${money(t.month.commissionCents)}${monthCalculation ? ` (${monthCalculation})` : ""}`,
     `${t.yearLabel}: booking #${t.year.number} · revenue ${money(t.year.revenueCents)} · commission ${money(t.year.commissionCents)}`,
+    ...(invoiceTotal ? [invoiceTotal] : []),
     "",
     "JOB",
     lines(job),

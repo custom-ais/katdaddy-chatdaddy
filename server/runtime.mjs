@@ -22,6 +22,7 @@ import { createGeo } from "./geo.mjs";
 import { createScheduler } from "./schedule.mjs";
 import { createBobHandler } from "./app.mjs";
 import { createAssistant } from "./assistant.mjs";
+import { createCancellationSync } from './cancellation-sync.mjs';
 
 let instance = null;
 
@@ -56,8 +57,9 @@ export async function bobRuntime(env = process.env) {
     } });
     const { twilio, sendgrid, assistant } = observeMessaging({ health: connectionHealth, twilio: gatedTwilio, sendgrid: gatedSendgrid, assistant: rawAssistant });
     const integrationAccounts = createIntegrationAccounts({ env, store, jobber });
-    const handle = createBobHandler({ connectionHealth: { ...connectionHealth, refresh: () => connectionHealth.refresh({ integrationAccounts }) }, integrationAccounts, store, jobber, geo, scheduler, assistant, twilio, sendgrid, env });
-    return { db, store, jobber, geo, scheduler, assistant, handle };
+    const cancellationSync = createCancellationSync({store,jobber,sendgrid,env});
+    const handle = createBobHandler({ connectionHealth: { ...connectionHealth, refresh: () => connectionHealth.refresh({ integrationAccounts }) }, integrationAccounts, store, jobber, geo, scheduler, assistant, twilio, sendgrid, cancellationSync, env });
+    return { db, store, jobber, geo, scheduler, assistant, handle, cancellationSync };
   })().catch((error) => {
     instance = null;
     throw error;

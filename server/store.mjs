@@ -128,7 +128,7 @@ export function createStore(db, { clock = Date.now } = {}) {
 
     // ---- appointments ------------------------------------------------------------
     async appointments() {
-      return (await q("select data from bob.appointments order by start_ms desc")).map((r) => r.data);
+      return (await q("select data,status from bob.appointments order by start_ms desc")).map((r) => ({...r.data,status:r.status}));
     },
     async appointment(id) {
       const rows = await q("select data from bob.appointments where id=$1", [id]);
@@ -170,12 +170,16 @@ export function createStore(db, { clock = Date.now } = {}) {
       );
       return rows.length > 0;
     },
-    async updateAppointment(appt) {
+    async updateAppointment(appt, expectedRevision = appt.revision ?? 0) {
       const start = Date.parse(appt.scheduledAt);
-      await q(
-        "update bob.appointments set tech=$1,start_ms=$2,end_ms=$3,status=$4,data=$5::jsonb,jobber_job_id=$6,jobber_visit_id=$7 where id=$8",
-        [appt.technicianId, start, start + appt.durationMins * 60_000, appt.status, json(appt), appt.jobber?.jobId || null, appt.jobber?.visitId || null, appt.id],
+      const changed = await q(
+        `update bob.appointments set tech=$1,start_ms=$2,end_ms=$3,status=$4,
+         data=case when data->>'cancellationSource'='jobber' then $5::jsonb || jsonb_build_object('cancellationEmailStatus',data->'cancellationEmailStatus') else $5::jsonb end,
+         jobber_job_id=$6,jobber_visit_id=$7 where id=$8 and coalesce((data->>'revision')::int,0)=$9 and
+         (data->>'cancellationSource' is distinct from 'jobber' or ($4='cancelled' and ($5::jsonb)->>'cancellationSource'='jobber')) returning id`,
+        [appt.technicianId, start, start + appt.durationMins * 60_000, appt.status, json(appt), appt.jobber?.jobId || null, appt.jobber?.visitId || null, appt.id, expectedRevision],
       );
+      if (!changed.length) throw Object.assign(new Error('The appointment changed. Refresh to see its current status.'), {status:409});
     },
     async deleteAppointment(id) {
       await q("delete from bob.appointments where id=$1", [id]);
@@ -183,7 +187,11 @@ export function createStore(db, { clock = Date.now } = {}) {
 
     /** Move a failed booking's idempotency key aside so the customer can try again. */
     async retireAppointment(appt, status = "failed") {
-      await q("update bob.appointments set status=$1, data=$2::jsonb, idem=idem||':'||$3 where id=$4", [status, json({ ...appt, status }), String(clock()), appt.id]);
+      const revision = appt.revision ?? 0;
+      const rows = await q(`update bob.appointments set status=$1, data=$2::jsonb, idem=idem||':'||$3
+        where id=$4 and coalesce((data->>'revision')::int,0)=$5 and status in ('confirming','action_needed') returning id`,
+        [status, json({ ...appt, status, revision: revision + 1 }), String(clock()), appt.id, revision]);
+      if (!rows.length) throw Object.assign(new Error('The appointment changed. Refresh before resolving it.'), {status:409});
     },
 
     // ---- approvals -------------------------------------------------------------------
