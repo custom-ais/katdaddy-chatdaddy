@@ -37,6 +37,9 @@ export async function ensureJobberCancellationSubscriptions({ env, store, gql, c
   const url = origin + "/api/jobber/webhook";
   const account = await connectedAccount();
   if (!account?.id) return { status: "skipped" };
+  // App-level subscriptions apply to every connected account. Their configuration is
+  // managed in the Developer Center and may be invisible to account-level OAuth.
+  if (env.JOBBER_MANAGED_WEBHOOK_URL === url) return { status: "developer_center" };
   const key = "jobber:cancellation-subscriptions:" + account.id;
   const owner = randomUUID();
   if (!await store.acquireLease(key, owner, 300)) return { status: "busy" };

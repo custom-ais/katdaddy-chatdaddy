@@ -58,6 +58,22 @@ test("untrusted destinations and non-production environments cannot create Jobbe
   }
 });
 
+test("Developer Center mode requires production, a connected account and the exact webhook URL", async () => {
+  const { options, calls } = fixture();
+  const env = { ...options.env, JOBBER_MANAGED_WEBHOOK_URL: url };
+  const managed = { ...options, env, store: { acquireLease: () => assert.fail("unexpected account-level registration") } };
+  assert.deepEqual(await ensure(managed), { status: "developer_center" });
+  assert.equal((await ensure({ ...managed, env: { ...env, VERCEL_ENV: "preview" } })).status, "skipped");
+  assert.equal((await ensure({ ...managed, connectedAccount: async () => null })).status, "skipped");
+  await assert.rejects(ensure({ ...managed, expectedOrigin: "https://other.example" }), /does not match/);
+  assert.deepEqual(calls, []);
+  for (const other of [origin + "/other", url + "/", url + "?test=true", "https://other.example/api/jobber/webhook"]) {
+    const fresh = fixture();
+    assert.equal((await ensure({ ...fresh.options, env: { ...env, JOBBER_MANAGED_WEBHOOK_URL: other } })).status, "ready");
+    assert.equal(fresh.calls[0], "list");
+  }
+});
+
 test("missing permissions or an incomplete list prevents creation, and retries re-list after uncertain writes", async () => {
   const { options, calls } = fixture();
   const real = options.gql;
