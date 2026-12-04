@@ -81,7 +81,7 @@ export function NewAppointmentModal({ onClose }: { onClose: () => void }) {
           <Field label="Service">
             <select className={inputClass} value={f.service} onChange={(e) => set({ service: e.target.value })}>
               <optgroup label="Cleaning">{families.map((fam) => <option key={fam} value={`cleaning:${fam}`}>{(PACKAGES as any)[fam].short}</option>)}</optgroup>
-              <optgroup label="Repairs"><option value="assessment:">Dryer-vent assessment{canViewFinance && Number.isFinite(c.assessmentPriceCents) ? ` (${money(c.assessmentPriceCents)})` : ''}</option><option value="bundle:premium">Premium 1-2-3 + assessment (50% off)</option><option value="bundle:ultimate">Ultimate Protection + assessment (50% off)</option></optgroup>
+              <optgroup label="Repairs"><option value="assessment:">Dryer-vent assessment{canViewFinance && Number.isFinite(c.assessmentPriceCents) ? ` (${money(c.assessmentPriceCents)})` : ''}</option><option value="bundle:premium">Premium 1-2-3 + assessment (50% off)</option><option value="bundle:ultimate">Ultimate See-It-Clean + assessment (50% off)</option></optgroup>
             </select>
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4">

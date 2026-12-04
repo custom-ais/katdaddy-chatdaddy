@@ -41,7 +41,7 @@ test("no upgrades on nest or restoration visits; Ultimate gets only the fog", ()
   const nest = run(["There's a bird nest in my dryer vent", "Have Dryer Installed", "1-Story Home", "Electric Dryer", "Nest Removal + Cleaning · $389", "100 W Test St, Buckeye, AZ 85326", "Accept"]);
   assert.equal(nest.session.upsell, null, "nest");
   const base = ["Dryer Vent Cleaning", "Have Dryer", "No", "1-Story Home", "Electric Dryer", "Standard Floor Setup", "Dries in one normal cycle", "No signs"];
-  assert.deepEqual(Object.keys(run([...base, "Ultimate Protection · $299", "100 W Test St, Buckeye, AZ 85326", "Accept"]).session.upsell), ["fogging"]);
+  assert.deepEqual(Object.keys(run([...base, "Ultimate See-It-Clean · $299", "100 W Test St, Buckeye, AZ 85326", "Accept"]).session.upsell), ["fogging"]);
 });
 
 test("a new or recently serviced dryer gets $20 off, said when they answer, and Jobber gets no negative line", () => {
@@ -58,7 +58,7 @@ test("a new or recently serviced dryer gets $20 off, said when they answer, and 
 
 test("BOB says why he picked the package, then introduces it", () => {
   const ult = airflowSummary({ symptoms: ["three"], hasDryer: "Yes" });
-  assert.match(ult, /^Each load is taking three times or more as long to dry.*A restriction that significant usually means lint is packed deep in the line.*That's why I recommend \*\*Ultimate Protection\*\*, our most comprehensive package/s);
+  assert.match(ult, /^Each load is taking three times or more as long to dry.*A restriction that significant usually means lint is packed deep in the line.*That's why I recommend \*\*Ultimate See-It-Clean\*\*, our most comprehensive package/s);
   assert.match(airflowSummary({ symptoms: ["two"], mount: "Stacked", hasDryer: "Yes" }), /With a stacked setup, the transition hose behind the dryer is often kinked or crushed\./);
   assert.match(airflowSummary({ symptoms: ["two"], hasDryer: "Yes" }), /I recommend \*\*Premium 1-2-3 See-It-Clean\*\*: a full-path cleaning/);
 });

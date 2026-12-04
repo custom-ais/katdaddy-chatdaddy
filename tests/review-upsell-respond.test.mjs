@@ -24,7 +24,7 @@ test("add-ons picked on the review screen re-price the held time, and the bookin
   assert.deepEqual(both.data.extras, { dryerflex: true, fogging: true, ultimate: false });
 
   const up = await h.call("/api/holds/extras", { method: "POST", token, body: { holdId: hold.id, dryerflex: true, fogging: true, ultimate: true } });
-  assert.deepEqual(up.data.hold.quote.lineItems.map((l) => [l.name, l.cents]), [["Ultimate Protection", 29900], ["Sanitation Fogging Add-On", 7900]], "Ultimate includes DryerFlex");
+  assert.deepEqual(up.data.hold.quote.lineItems.map((l) => [l.name, l.cents]), [["Ultimate See-It-Clean", 29900], ["Sanitation Fogging Add-On", 7900]], "Ultimate includes DryerFlex");
   assert.deepEqual(up.data.extras, { dryerflex: false, fogging: true, ultimate: true });
 
   const back = await h.call("/api/holds/extras", { method: "POST", token, body: { holdId: hold.id, fogging: true } });

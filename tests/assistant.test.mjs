@@ -56,7 +56,7 @@ test("Gemini can't claim a booking, promise a warranty, or ask for card numbers"
   assert.equal(guard("Every cleaning has a 3-year warranty.", limits), null);
   assert.equal(guard("Please share your credit card number.", limits), null);
   assert.equal(guard("Call us at (602) 555-0000.", limits), null);
-  assert.equal(guard("Premium 1-2-3 is $179 and Ultimate Protection is $299.", limits), "Premium 1-2-3 is $179 and Ultimate Protection is $299.");
+  assert.equal(guard("Premium 1-2-3 is $179 and Ultimate See-It-Clean is $299.", limits), "Premium 1-2-3 is $179 and Ultimate See-It-Clean is $299.");
   assert.equal(guard("Gas dryers come to $248 for Premium 1-2-3 upstairs.", limits), "Gas dryers come to $248 for Premium 1-2-3 upstairs.");
   assert.equal(guard("Cleaning + Assessment is $239 for a 1-story home.", limits), "Cleaning + Assessment is $239 for a 1-story home.");
   assert.equal(guard("A 2-story home is $279.", limits), "A 2-story home is $279.");

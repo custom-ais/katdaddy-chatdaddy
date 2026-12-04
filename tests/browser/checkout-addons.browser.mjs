@@ -39,7 +39,7 @@ const session = {
     dryerflex: { name: 'DryerFlex Transition Hose Upgrade', cents: 7900, wasCents: 9900 },
     fogging: { name: 'Sanitation Fogging Add-On', cents: 7900 },
     bundleSavingsCents: 2000,
-    ultimate: { name: 'Ultimate Protection', extraCents: 12000, pitch: 'exterior termination cleanout' },
+    ultimate: { name: 'Ultimate See-It-Clean', extraCents: 12000, pitch: 'exterior termination cleanout' },
   },
 };
 

@@ -14,7 +14,7 @@ test("DryerFlex is a $79 add-on, and with the sanitizing fog the fog line drops 
   assert.deepEqual(lines("premium", { dryerflex: true }), [["Premium 1-2-3 See-It-Clean", 17900], ["DryerFlex Transition Hose Upgrade", 7900]]);
   assert.deepEqual(lines("premium", { dryerflex: true, fogging: true }), [["Premium 1-2-3 See-It-Clean", 17900], ["DryerFlex Transition Hose Upgrade", 7900], ["Sanitation Fogging Add-On (bundle price with DryerFlex)", 5900]]);
   assert.deepEqual(lines("premium", { fogging: true }), [["Premium 1-2-3 See-It-Clean", 17900], ["Sanitation Fogging Add-On", 7900]], "no deal without DryerFlex");
-  assert.deepEqual(lines("ultimate", { dryerflex: true, fogging: true }), [["Ultimate Protection", 29900], ["Sanitation Fogging Add-On", 7900]], "Ultimate already includes DryerFlex, so no deal either");
+  assert.deepEqual(lines("ultimate", { dryerflex: true, fogging: true }), [["Ultimate See-It-Clean", 29900], ["Sanitation Fogging Add-On", 7900]], "Ultimate already includes DryerFlex, so no deal either");
   assert.ok(!lines("premium", { dryerflex: true }, { ...home, hasDryer: "No" }).some(([n]) => /DryerFlex/.test(n)), "no dryer, no hose");
   assert.equal(lines("premium", { dryerflex: true, fogging: true }, home, "bundle").at(-1)[0], "Repair Assessment (with cleaning)", "Cleaning + Assessment gets the add-ons too");
   assert.ok(lines("premium", { dryerflex: true, fogging: true }, home, "bundle").some(([n, c]) => /bundle price/.test(n) && c === 5900));
@@ -30,7 +30,7 @@ test("the offer is priced for the home and package, and left out when it can't a
   assert.equal(premium.fogging.cents, 7900);
   assert.equal(premium.bundleSavingsCents, 2000);
   assert.equal(premium.ultimate.extraCents, 12000);
-  const ultimate = run([...base, "Ultimate Protection · $299", serviceAddress(), "Accept"]).session.upsell;
+  const ultimate = run([...base, "Ultimate See-It-Clean · $299", serviceAddress(), "Accept"]).session.upsell;
   assert.equal(ultimate.dryerflex, undefined, "Ultimate includes DryerFlex");
   assert.equal(ultimate.ultimate, undefined);
   assert.equal(ultimate.fogging.cents, 7900);
@@ -52,5 +52,5 @@ test("the contact step takes DryerFlex and the fog, or the Ultimate upgrade, int
   assert.deepEqual(both.lineItems.map((l) => l.cents), [17900, 7900, 5900]);
   assert.equal(both.totalCents, 31700);
   const up = await book({ upgrade: "ultimate", addOns: { dryerflex: true, fogging: true } });
-  assert.deepEqual(up.lineItems.map((l) => [l.name, l.cents]), [["Ultimate Protection", 29900], ["Sanitation Fogging Add-On", 7900]], "upgraded, and DryerFlex comes with it");
+  assert.deepEqual(up.lineItems.map((l) => [l.name, l.cents]), [["Ultimate See-It-Clean", 29900], ["Sanitation Fogging Add-On", 7900]], "upgraded, and DryerFlex comes with it");
 });

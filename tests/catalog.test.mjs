@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { initialSession, turn } from "../shared/conversation.mjs";
-import { DEFAULT_CONFIG, INITIAL_FAQS, serviceQuote, bookingQuote } from "../shared/domain.mjs";
+import { DEFAULT_CONFIG, INITIAL_FAQS, serviceQuote, bookingQuote, withConfigDefaults } from "../shared/domain.mjs";
+import { refreshFaqs } from "../shared/faqs.mjs";
 import { SERVICE_CATALOG } from "../shared/catalog.mjs";
 
 const config = { ...DEFAULT_CONFIG, serviceZips: ["85326"], pricesAcknowledged: true, scheduleAcknowledged: true, bookingEnabled: true };
@@ -17,9 +18,9 @@ const address = "100 W Test St, Buckeye, AZ 85326";
 const home = (stories, floor, power, symptom = "Dries in one normal cycle") =>
   ["Have Dryer", "No", stories, ...(stories === "2-Story" ? [floor] : []), power, "Standard", symptom, "No signs"];
 
-test("the package offer shows Premium 1-2-3 and Ultimate Protection with prices for this home", () => {
+test("the package offer shows Premium 1-2-3 and Ultimate See-It-Clean with prices for this home", () => {
   const r = say(["Dryer Vent Cleaning", ...home("1-Story", null, "Electric")]);
-  assert.deepEqual(r.options, ["Select Premium 1-2-3 ⭐ ($179)", "Select Ultimate Protection ($299)", "Compare Packages", "More services"]);
+  assert.deepEqual(r.options, ["Select Premium 1-2-3 ⭐ ($179)", "Select Ultimate See-It-Clean ($299)", "Compare Packages", "More services"]);
   assert.match(r.reply, /live camera inspection/);
   assert.equal(r.suggested, "Select Premium 1-2-3 ⭐ ($179)");
   // The card opens on the airflow estimate, then BOB's pick, then the other package.
@@ -28,7 +29,7 @@ test("the package offer shows Premium 1-2-3 and Ultimate Protection with prices 
 });
 
 test("picking a package asks for the address before details and acceptance", () => {
-  const picked = say(["Dryer Vent Cleaning", ...home("1-Story", null, "Electric"), "Ultimate Protection · $299"]);
+  const picked = say(["Dryer Vent Cleaning", ...home("1-Story", null, "Electric"), "Ultimate See-It-Clean · $299"]);
   assert.equal(picked.session.package, "ultimate");
   assert.equal(picked.session.serviceAccepted, false);
   assert.equal(picked.session.pending, "serviceAddress");
@@ -52,13 +53,13 @@ test("1-story electric home gets the base price with no gas fee", () => {
 });
 
 test("a package picked before the questions still asks them, then shows exact details", () => {
-  const r = say(["Ultimate Protection", address, ...home("2-Story", "1st Floor", "Electric").filter((m) => m !== "Dries in one normal cycle")]);
+  const r = say(["Ultimate See-It-Clean", address, ...home("2-Story", "1st Floor", "Electric").filter((m) => m !== "Dries in one normal cycle")]);
   assert.equal(r.session.stage, "details");
-  assert.match(r.reply, /Ultimate Protection \(2 Story\) — \$339/);
+  assert.match(r.reply, /Ultimate See-It-Clean \(2 Story\) — \$339/);
 });
 
 test("no dryer installed turns a See-It-Clean pick into Express", () => {
-  const r = say(["Ultimate Protection", address, "No Dryer", "1-Story", "Side Wall Vent", "No signs"]);
+  const r = say(["Ultimate See-It-Clean", address, "No Dryer", "1-Story", "Side Wall Vent", "No signs"]);
   assert.match(r.reply, /Express Vent Cleaning/);
   assert.match(r.reply, /\$149/);
   assert.equal(r.session.package, "express");
@@ -108,4 +109,32 @@ test("the $119 assessment stays fixed, and is $60 when added to a cleaning", () 
   assert.deepEqual(q.lineItems.map((l) => l.id), ["restoration", "addon-gas", "addon-tool", "travel-fee"], "fogging already included in Restoration");
   assert.equal(q.totalCents, 59900 + 4900 + 6900 + 2500);
   assert.equal(q.durationMins, 150 + 15 + 30);
+});
+
+test("Ultimate Protection is now Ultimate See-It-Clean, and the old name still picks it", () => {
+  assert.ok(SERVICE_CATALOG.filter((x) => x.family === "ultimate").every((x) => x.name.startsWith("Ultimate See-It-Clean")));
+  for (const typed of ["Ultimate Protection", "Select Ultimate Protection ($299)", "Ultimate See-It-Clean"]) {
+    const r = say(["Dryer Vent Cleaning", ...home("1-Story", null, "Electric"), typed]);
+    assert.equal(r.session.package, "ultimate", typed);
+  }
+});
+
+test("saved Services rows with the old Ultimate name take the new one; office-typed names stand", () => {
+  const saved = SERVICE_CATALOG.map((x) => x.family !== "ultimate" ? x
+    : x.id === "ultimate-2up" ? { ...x, name: "Ultimate (our own wording)" }
+      : { ...x, name: x.name.replace("Ultimate See-It-Clean", "Ultimate Protection"), priceCents: x.priceCents + 1000 });
+  const byId = Object.fromEntries(withConfigDefaults({ services: saved }).services.map((x) => [x.id, x]));
+  assert.equal(byId["ultimate-1"].name, "Ultimate See-It-Clean");
+  assert.equal(byId["ultimate-2"].name, "Ultimate See-It-Clean (2 Story)");
+  assert.equal(byId["ultimate-1"].priceCents, 30900, "the office's price is kept");
+  assert.equal(byId["ultimate-2up"].name, "Ultimate (our own wording)");
+});
+
+test("saved FAQ answers from before the Ultimate rename get the new name; edited ones stand", () => {
+  const now = INITIAL_FAQS.filter((f) => f.answer.includes("Ultimate See-It-Clean"));
+  assert.ok(now.length >= 7);
+  const saved = now.map((f) => ({ ...f, answer: f.answer.replaceAll("Ultimate See-It-Clean", "Ultimate Protection") }));
+  refreshFaqs(saved).forEach((f, i) => assert.equal(f.answer, now[i].answer, f.id));
+  const edited = { ...saved[0], answer: `${saved[0].answer} Call us.` };
+  assert.equal(refreshFaqs([edited])[0].answer, edited.answer);
 });
