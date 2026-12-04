@@ -6,7 +6,10 @@ import { restrictionScore } from "./airflow.mjs";
 
 // Package wording follows the website's pricing cards (dryerventsquadaz.com, Oct 30 2026).
 const PREMIUM = "Live camera inspection before cleaning, lint screen and dryer cavity cleaning, full-path rotary brush cleaning from the appliance to the termination, sealed HEPA-filter vacuum system with no blow-back into the home, post-clean camera verification";
-const ULTIMATE = "Everything in Premium 1-2-3 See-It-Clean, plus exterior termination cleanout for maximum airflow, DryerFlex transition upgrade with professional installation, before-and-after photo documentation, 3-year warranty on parts and labor, complimentary 4-pack of reusable wool dryer balls. Complete clogs and nest removals are excluded from the package but receive $50 off if removal is needed";
+// Before Dec 4 2026 Ultimate's wording had no airflow check. Saved copies of the earlier
+// wording that nobody edited pick it up (see REWORDED_SERVICES and upsellSettings).
+const ULTIMATE_BEFORE_AIRFLOW = "Everything in Premium 1-2-3 See-It-Clean, plus exterior termination cleanout for maximum airflow, DryerFlex transition upgrade with professional installation, before-and-after photo documentation, 3-year warranty on parts and labor, complimentary 4-pack of reusable wool dryer balls. Complete clogs and nest removals are excluded from the package but receive $50 off if removal is needed";
+const ULTIMATE = ULTIMATE_BEFORE_AIRFLOW.replace("for maximum airflow, ", "for maximum airflow, airflow check at the outlet after cleaning, ");
 const INSPECTION = "Full visual inspection of the entire dryer vent system, in-duct camera inspection with photo documentation, airflow velocity testing to detect restriction, exterior termination (hood or roof) inspection, marked-up photo report with expert recommendations, itemized repair estimate if needed. The inspection fee applies toward approved repairs";
 const EXPRESS = "Vent-only cleaning with no appliance present, live camera inspection during service";
 const POST = "Vent cleaning plus disconnect and reconnect dryer, before-and-after photos, airflow verification; does not include lint screen, lint cavity, or dryer drum cleaning";
@@ -46,7 +49,7 @@ export const SERVICE_CATALOG = [
 /** How each package is presented in chat. Order = menu order. */
 export const PACKAGES = {
   premium: { label: "Premium 1-2-3", short: "Premium 1-2-3 See-It-Clean", badge: "Most popular", pitch: "professional cleaning from the appliance to the exterior termination, with live camera proof before and after, full-path rotary brushing and a sealed HEPA vacuum" },
-  ultimate: { label: "Ultimate See-It-Clean", short: "Ultimate See-It-Clean", badge: "Most protection", pitch: "everything in Premium 1-2-3, plus exterior termination cleanout, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and wool dryer balls" },
+  ultimate: { label: "Ultimate See-It-Clean", short: "Ultimate See-It-Clean", badge: "Most protection", pitch: "everything in Premium 1-2-3, plus exterior termination cleanout, an airflow check at the outlet, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and wool dryer balls" },
   inspection: { label: "Safety Inspection", short: "Dryer Vent Safety Inspection", badge: "Detailed report", pitch: "a full inspection with in-duct camera photos, airflow velocity testing and a marked-up photo report; the fee applies toward approved repairs" },
   express: { label: "Express", short: "Express Vent Cleaning", pitch: "vent-only cleaning with a live camera inspection, for when no dryer is installed" },
   postservice: { label: "Post-Service", short: "Post-Service Vent Cleaning", pitch: "vent cleaning with dryer disconnect and reconnect, before-and-after photos, and airflow verification (no lint screen, cavity, or drum cleaning)" },
@@ -65,6 +68,9 @@ export const RENAMED_SERVICES = Object.freeze({
   "ultimate-2": { was: "Ultimate Protection (2 Story)", now: "Ultimate See-It-Clean (2 Story)" },
   "ultimate-2up": { was: "Ultimate Protection (2 Story, Upstairs)", now: "Ultimate See-It-Clean (2 Story, Upstairs)" },
 });
+/** Ultimate descriptions as they read before the airflow check was added, by service id. */
+export const REWORDED_SERVICES = Object.freeze(Object.fromEntries(SERVICE_CATALOG.filter((x) => x.family === "ultimate")
+  .map((x) => [x.id, { was: x.description.replace(ULTIMATE, ULTIMATE_BEFORE_AIRFLOW), now: x.description }])));
 export const TIERS = ["premium", "ultimate"];
 export const MORE = ["inspection", "express", "postservice", "nest", "restoration", "emergency"];
 const VARIANT_FAMILIES = new Set(["premium", "ultimate", "inspection", "express", "postservice"]);
@@ -96,12 +102,15 @@ export const DEFAULT_UPSELLS = Object.freeze({
   bundleEnabled: true,
   bundleSavingsCents: ADDON_BUNDLE_SAVINGS_CENTS,
   ultimateEnabled: true,
-  ultimatePitch: "exterior termination cleanout, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and a 4-pack of wool dryer balls",
+  ultimatePitch: "exterior termination cleanout, an airflow check at the outlet after cleaning, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and a 4-pack of wool dryer balls",
 });
-/** The saved upsell settings with any missing field filled from the defaults. */
+const ULTIMATE_PITCH_BEFORE_AIRFLOW = "exterior termination cleanout, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and a 4-pack of wool dryer balls";
+/** The saved upsell settings with any missing field filled from the defaults; the pre-airflow Ultimate pitch reads as the current one. */
 export const upsellSettings = (config) => {
   const saved = config?.upsells && typeof config.upsells === "object" && !Array.isArray(config.upsells) ? config.upsells : {};
-  return { ...DEFAULT_UPSELLS, ...saved };
+  const u = { ...DEFAULT_UPSELLS, ...saved };
+  if (u.ultimatePitch === ULTIMATE_PITCH_BEFORE_AIRFLOW) u.ultimatePitch = DEFAULT_UPSELLS.ultimatePitch;
+  return u;
 };
 /** The DryerFlex selling points as a list (blank lines dropped). */
 export const upsellPoints = (text) => String(text || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);

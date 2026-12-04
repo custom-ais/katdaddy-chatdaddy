@@ -16,7 +16,7 @@ export const INITIAL_FAQS = [
     "Premium 1-2-3 See-It-Clean is $179 for a 1-story home, $219 for a 2-story with first-floor laundry, and $199 with second-floor laundry. Ultimate See-It-Clean is $299, $339, and $319. A Dryer Vent Safety Inspection is $119, $139, and $129, and the fee applies toward approved repairs. Vent-only Express cleaning, for when no dryer is installed, starts at $149.",
     ["cost", "price", "pricing", "how much", "rate", "quote", "estimate", "fee"]),
   f("faq-2", "Service", "Process", "What is the cleaning process?",
-    "Premium 1-2-3 See-It-Clean starts with a live camera inspection, cleans the lint screen and dryer cavity, runs a rotary brush along the full path from the appliance to the exterior termination with a sealed HEPA-filter vacuum (no blow-back into your home), and finishes with a post-clean camera check so you can see the result. Ultimate See-It-Clean adds exterior termination cleanout, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and a 4-pack of wool dryer balls.",
+    "Premium 1-2-3 See-It-Clean starts with a live camera inspection, cleans the lint screen and dryer cavity, runs a rotary brush along the full path from the appliance to the exterior termination with a sealed HEPA-filter vacuum (no blow-back into your home), and finishes with a post-clean camera check so you can see the result. Ultimate See-It-Clean adds exterior termination cleanout, an airflow check at the outlet after cleaning, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and a 4-pack of wool dryer balls.",
     ["process", "how do you clean", "steps", "procedure", "method", "what is included", "inspection"]),
   f("faq-3", "Service", "Access", "Do you need to get on the roof?",
     "If your vent exits through the roof, let us know when you book, or choose “Not sure.” Ultimate See-It-Clean includes exterior termination cleanout, and your technician confirms what your vent needs on site. Please don't climb onto the roof to check.",
@@ -209,12 +209,20 @@ const BEFORE_ULTIMATE_RENAME = {
   "answer": "Yes. Every See-It-Clean visit includes a live camera inspection before cleaning and a camera check after, so you can see inside the vent. Ultimate Protection also includes before-and-after photo documentation for your records, and the Dryer Vent Safety Inspection comes with a marked-up photo report."
  }
 };
+// Dec 4 2026: the airflow check became part of Ultimate See-It-Clean. These are the answers as they
+// read just before, so saved answers nobody edited list it.
+const BEFORE_ULTIMATE_AIRFLOW = {
+ "faq-2": {
+  "question": "What is the cleaning process?",
+  "answer": "Premium 1-2-3 See-It-Clean starts with a live camera inspection, cleans the lint screen and dryer cavity, runs a rotary brush along the full path from the appliance to the exterior termination with a sealed HEPA-filter vacuum (no blow-back into your home), and finishes with a post-clean camera check so you can see the result. Ultimate See-It-Clean adds exterior termination cleanout, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and a 4-pack of wool dryer balls."
+ }
+};
 export function refreshFaqs(saved) {
   if (!Array.isArray(saved)) return saved;
   const latest = new Map(INITIAL_FAQS.map((x) => [x.id, x]));
   return saved.map((x) => {
     // An entry can list several earlier default wordings; any of them is refreshed.
-    const old = [].concat(REVISED[x?.id] || [], BEFORE_ULTIMATE_RENAME[x?.id] || []).find((o) => o.answer === x?.answer);
+    const old = [].concat(REVISED[x?.id] || [], BEFORE_ULTIMATE_RENAME[x?.id] || [], BEFORE_ULTIMATE_AIRFLOW[x?.id] || []).find((o) => o.answer === x?.answer);
     if (!old) return x;
     const now = latest.get(x.id);
     return { ...x, question: x.question === old.question ? now.question : x.question, answer: now.answer, keywords: now.keywords };
