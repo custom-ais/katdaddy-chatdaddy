@@ -25,7 +25,7 @@ export const INITIAL_FAQS = [
     "Premium 1-2-3 takes about 60–90 minutes and Ultimate See-It-Clean about 120–135 minutes, depending on your home. Express vent-only visits take about 45–60 minutes. Gas, pedestal, and stacked setups add a little time, and a heavily restricted vent can take longer.",
     ["how long", "duration", "minutes", "hours long", "take to clean"]),
   f("faq-5", "Installation", "Location", "Where does my dryer vent exit the house?",
-    "Dryer vents usually exit through an outside wall with a louvered or flapper cap, or up through the attic to a vent on the roof. Your technician locates the exact exit point during the visit and checks that air is flowing out.",
+    "Dryer vents usually exit through an outside wall with a louvered or flapper cap, or up through the attic to a vent on the roof. Your technician locates the exact exit point during the visit.",
     ["where does it exit", "exit location", "outside vent", "exterior wall", "roof cap"]),
   f("faq-6", "Scheduling", "Availability", "Can you get here today?",
     "We don't book same-day or emergency visits online. For an emergency, please call our office at (623) 294-1826 and the team will help you as quickly as possible. The booking assistant shows our soonest regular openings.",
@@ -91,9 +91,9 @@ export const INITIAL_FAQS = [
     "Yes. Seniors (65+) and military or first responders get $20 off. Let the team know when you book and they'll apply it.",
     ["discount", "discounts", "senior discount", "military discount", "first responder", "special offer", "coupon", "deal"]),
   f("faq-26", "Documentation", "Inspection Proof", "Do you provide proof of cleaning for home inspections or insurance?",
-    "Yes! We provide official digital certificates of inspection and cleaning complete with airflow CFM measurements before/after and camera photos. This documentation satisfies buyer home inspection repair requests, landlords, and insurance requirements.",
+    "Yes! We provide official digital certificates of inspection and cleaning with camera photos. With Ultimate See-It-Clean, they also include an airflow check at the outlet after cleaning. This documentation satisfies buyer home inspection repair requests, landlords, and insurance requirements.",
     ["home inspection", "realtor", "insurance proof", "receipt", "certificate", "documentation"], "draft",
-    "Promises certificates and CFM numbers; confirm what customers actually receive."),
+    "Promises certificates; confirm what customers actually receive."),
   f("faq-27", "Special Situations", "Commercial", "Do you service commercial properties and multi-family complexes?",
     "Yes, we provide full commercial dryer exhaust maintenance and repairs for apartment complexes, HOAs, salons, veterinary clinics, laundromats, and property management portfolios throughout the Phoenix West Valley.",
     ["commercial", "apartments", "condos", "laundromat", "property management", "multi-family"], "draft",
@@ -209,9 +209,17 @@ const BEFORE_ULTIMATE_RENAME = {
   "answer": "Yes. Every See-It-Clean visit includes a live camera inspection before cleaning and a camera check after, so you can see inside the vent. Ultimate Protection also includes before-and-after photo documentation for your records, and the Dryer Vent Safety Inspection comes with a marked-up photo report."
  }
 };
-// Dec 4 2026: the airflow check became part of Ultimate See-It-Clean. These are the answers as they
-// read just before, so saved answers nobody edited list it.
+// Dec 4 2026: the airflow check became part of Ultimate See-It-Clean only. These are the answers as
+// they read just before, so saved answers nobody edited follow the change.
 const BEFORE_ULTIMATE_AIRFLOW = {
+ "faq-5": {
+  "question": "Where does my dryer vent exit the house?",
+  "answer": "Dryer vents usually exit through an outside wall with a louvered or flapper cap, or up through the attic to a vent on the roof. Your technician locates the exact exit point during the visit and checks that air is flowing out."
+ },
+ "faq-26": {
+  "question": "Do you provide proof of cleaning for home inspections or insurance?",
+  "answer": "Yes! We provide official digital certificates of inspection and cleaning complete with airflow CFM measurements before/after and camera photos. This documentation satisfies buyer home inspection repair requests, landlords, and insurance requirements."
+ },
  "faq-2": {
   "question": "What is the cleaning process?",
   "answer": "Premium 1-2-3 See-It-Clean starts with a live camera inspection, cleans the lint screen and dryer cavity, runs a rotary brush along the full path from the appliance to the exterior termination with a sealed HEPA-filter vacuum (no blow-back into your home), and finishes with a post-clean camera check so you can see the result. Ultimate See-It-Clean adds exterior termination cleanout, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and a 4-pack of wool dryer balls."

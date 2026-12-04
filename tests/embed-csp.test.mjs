@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 
 const config = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
 const previewOrigin = "https://dryer-vent-squad-az-preview.og-kvtdaddy.chatgpt.site";
+// Nov 18 2026: the Custom-AIs booking page (deployments/custom-ais-booking) embeds /chat too.
+const customAisOrigins = ["https://custom-ais.com", "https://www.custom-ais.com"];
+const chatOnlyOrigins = [previewOrigin, ...customAisOrigins];
 const existingOrigins = [
   "'self'",
   "https://dryerventsquadaz.com",
@@ -25,16 +28,16 @@ const ancestors = (csp) => {
 
 test("existing public pages keep their original framing origins", () => {
   assert.deepEqual(ancestors(policy("/(.*)")), existingOrigins);
-  assert.equal(policy("/(.*)").includes(previewOrigin), false);
+  for (const origin of chatOnlyOrigins) assert.equal(policy("/(.*)").includes(origin), false, origin);
 });
 
-test("only the exact chat route adds the authorized preview origin", () => {
+test("only the exact chat route adds the preview origin and the Custom-AIs booking page", () => {
   const publicPolicy = policy("/(.*)");
   const chatPolicy = policy("/chat");
-  assert.equal(chatPolicy, publicPolicy + " " + previewOrigin);
-  assert.deepEqual(ancestors(chatPolicy), [...existingOrigins, previewOrigin]);
-  assert.equal(config.headers.filter((rule) =>
-    rule.headers.some((header) => header.value.includes(previewOrigin))).length, 1);
+  assert.equal(chatPolicy, [publicPolicy, ...chatOnlyOrigins].join(" "));
+  assert.deepEqual(ancestors(chatPolicy), [...existingOrigins, ...chatOnlyOrigins]);
+  for (const origin of chatOnlyOrigins) assert.equal(config.headers.filter((rule) =>
+    rule.headers.some((header) => header.value.includes(origin))).length, 1, origin);
   assert.ok(config.headers.findIndex((rule) => rule.source === "/chat") >
     config.headers.findIndex((rule) => rule.source === "/(.*)"));
   const chatRule = config.headers.find((rule) => rule.source === "/chat");
@@ -47,11 +50,13 @@ test("only the exact chat route adds the authorized preview origin", () => {
     "https://*.chatgpt.site",
     "http://dryer-vent-squad-az-preview.og-kvtdaddy.chatgpt.site",
     "https://unrelated.chatgpt.site",
+    "https://*.custom-ais.com",
+    "http://custom-ais.com",
     previewOrigin + ".evil.example",
   ]) assert.equal(ancestors(chatPolicy).includes(disallowed), false);
 });
 
 test("admin framing remains denied", () => {
   assert.deepEqual(ancestors(policy("/admin(.*)")), ["'none'"]);
-  assert.equal(policy("/admin(.*)").includes(previewOrigin), false);
+  for (const origin of chatOnlyOrigins) assert.equal(policy("/admin(.*)").includes(origin), false, origin);
 });

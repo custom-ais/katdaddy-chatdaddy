@@ -131,7 +131,8 @@ test("saved Services rows with the old Ultimate name take the new one; office-ty
 });
 
 test("saved FAQ answers from before the Ultimate rename get the new name; edited ones stand", () => {
-  const now = INITIAL_FAQS.filter((f) => f.answer.includes("Ultimate See-It-Clean"));
+  // faq-26 has named Ultimate only since the airflow check moved to it (tested below).
+  const now = INITIAL_FAQS.filter((f) => f.answer.includes("Ultimate See-It-Clean") && f.id !== "faq-26");
   assert.ok(now.length >= 7);
   // Before the rename the answers didn't list the airflow check yet.
   const saved = now.map((f) => ({ ...f, answer: f.answer.replaceAll("Ultimate See-It-Clean", "Ultimate Protection").replace("an airflow check at the outlet after cleaning, ", "") }));
@@ -161,4 +162,23 @@ test("Ultimate See-It-Clean lists the airflow check; saved wording from before i
   const faq = INITIAL_FAQS.find((f) => f.id === "faq-2");
   assert.match(faq.answer, /Ultimate See-It-Clean adds exterior termination cleanout, an airflow check at the outlet after cleaning,/);
   assert.equal(refreshFaqs([{ ...faq, answer: before(faq.answer) }])[0].answer, faq.answer);
+});
+
+test("FAQ answers don't promise an airflow check outside Ultimate See-It-Clean; saved older wording updates", () => {
+  const current = (id) => INITIAL_FAQS.find((f) => f.id === id);
+  assert.doesNotMatch(current("faq-5").answer, /air is flowing|airflow/i);
+  assert.doesNotMatch(current("faq-26").answer, /CFM|before\/after/);
+  assert.match(current("faq-26").answer, /With Ultimate See-It-Clean, they also include an airflow check at the outlet after cleaning\./);
+  const before = {
+    "faq-5": "Dryer vents usually exit through an outside wall with a louvered or flapper cap, or up through the attic to a vent on the roof. Your technician locates the exact exit point during the visit and checks that air is flowing out.",
+    "faq-26": "Yes! We provide official digital certificates of inspection and cleaning complete with airflow CFM measurements before/after and camera photos. This documentation satisfies buyer home inspection repair requests, landlords, and insurance requirements.",
+  };
+  for (const [id, answer] of Object.entries(before)) {
+    const saved = { ...current(id), answer, status: "approved" };
+    const [refreshed] = refreshFaqs([saved]);
+    assert.equal(refreshed.answer, current(id).answer, id);
+    assert.equal(refreshed.status, "approved", id);
+    const edited = { ...saved, answer: `${answer} Call us.` };
+    assert.equal(refreshFaqs([edited])[0].answer, edited.answer, id);
+  }
 });
