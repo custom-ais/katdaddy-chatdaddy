@@ -735,7 +735,7 @@ export function airflowAnalysis(p = {}, recommended = recommendTier(p)) {
   );
   parts.push(
     recommended === "ultimate"
-      ? "That's why I recommend **Ultimate See-It-Clean**: it adds exterior termination cleanout and a DryerFlex transition upgrade to restore full airflow, with a 3-year parts and labor warranty."
+      ? "That's why I recommend **Ultimate See-It-Clean**: it adds exterior termination cleanout and a DryerFlex transition upgrade to restore full airflow, plus an airflow check at the outlet after cleaning, with a 3-year parts and labor warranty."
       : "That's why I recommend **Premium 1-2-3 See-It-Clean**: a full-path cleaning from the appliance to the termination, with live camera proof before and after.",
   );
   parts.push("Symptoms aren't a diagnosis, and this airflow reading is an estimate based on your answers.");
@@ -797,7 +797,7 @@ export function airflowSummary(p = {}, recommended = recommendTier(p)) {
     : p.recentService === "Yes" && sym.includes("two") ? "Since the dryer is new or just serviced, the slow drying is coming from the vent, not the dryer."
     : "";
   const pitch = recommended === "ultimate"
-    ? "That's why I recommend **Ultimate See-It-Clean**, our most comprehensive package: it cleans the full path, clears the exterior termination, and replaces the transition hose with a crush-resistant DryerFlex, backed by a 3-year parts and labor warranty. If a complete clog or nest has to be removed, you get $50 off that removal."
+    ? "That's why I recommend **Ultimate See-It-Clean**, our most comprehensive package: it cleans the full path, clears the exterior termination, replaces the transition hose with a crush-resistant DryerFlex, and checks the airflow at the outlet, backed by a 3-year parts and labor warranty. If a complete clog or nest has to be removed, you get $50 off that removal."
     : eff || sym.includes("error")
       ? "I recommend **Premium 1-2-3 See-It-Clean**: a full-path cleaning from the dryer to the outside, with live camera footage before and after so you can see the airflow come back."
       : "I recommend **Premium 1-2-3 See-It-Clean** to keep it that way: a full-path cleaning with live camera footage before and after.";
@@ -806,7 +806,7 @@ export function airflowSummary(p = {}, recommended = recommendTier(p)) {
 
 /** What each step up adds, for comparisons. */
 const UPGRADES = {
-  ultimate: "exterior termination cleanout, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and a 4-pack of wool dryer balls",
+  ultimate: "exterior termination cleanout, an airflow check at the outlet after cleaning, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and a 4-pack of wool dryer balls",
   restoration: "sanitation fogging, a DryerFlex transition hose upgrade, a full system reset, and a set of four wool dryer lint balls",
 };
 

@@ -133,8 +133,32 @@ test("saved Services rows with the old Ultimate name take the new one; office-ty
 test("saved FAQ answers from before the Ultimate rename get the new name; edited ones stand", () => {
   const now = INITIAL_FAQS.filter((f) => f.answer.includes("Ultimate See-It-Clean"));
   assert.ok(now.length >= 7);
-  const saved = now.map((f) => ({ ...f, answer: f.answer.replaceAll("Ultimate See-It-Clean", "Ultimate Protection") }));
+  // Before the rename the answers didn't list the airflow check yet.
+  const saved = now.map((f) => ({ ...f, answer: f.answer.replaceAll("Ultimate See-It-Clean", "Ultimate Protection").replace("an airflow check at the outlet after cleaning, ", "") }));
   refreshFaqs(saved).forEach((f, i) => assert.equal(f.answer, now[i].answer, f.id));
   const edited = { ...saved[0], answer: `${saved[0].answer} Call us.` };
   assert.equal(refreshFaqs([edited])[0].answer, edited.answer);
+});
+
+test("Ultimate See-It-Clean lists the airflow check; saved wording from before it updates, edited wording stands", () => {
+  const before = (text) => text.replace(/(?:an )?airflow check at the outlet after cleaning, /, "");
+  const ultimate = SERVICE_CATALOG.filter((x) => x.family === "ultimate");
+  assert.equal(ultimate.length, 3);
+  for (const x of ultimate) assert.match(x.description, /termination cleanout for maximum airflow, airflow check at the outlet after cleaning, DryerFlex/);
+  for (const x of SERVICE_CATALOG.filter((x) => x.family === "premium")) assert.doesNotMatch(x.description, /airflow/i);
+
+  const saved = { ...DEFAULT_CONFIG, services: SERVICE_CATALOG.map((x) => (x.family === "ultimate" ? { ...x, description: before(x.description) } : x)) };
+  const services = withConfigDefaults(saved).services;
+  for (const x of ultimate) assert.equal(services.find((y) => y.id === x.id).description, x.description, x.id);
+  const edited = { ...saved, services: saved.services.map((x) => (x.id === "ultimate-1" ? { ...x, description: "Office wording." } : x)) };
+  assert.equal(withConfigDefaults(edited).services.find((x) => x.id === "ultimate-1").description, "Office wording.");
+
+  const pitch = DEFAULT_CONFIG.upsells.ultimatePitch;
+  assert.match(pitch, /^exterior termination cleanout, an airflow check at the outlet after cleaning, a DryerFlex/);
+  assert.equal(withConfigDefaults({ ...DEFAULT_CONFIG, upsells: { ...DEFAULT_CONFIG.upsells, ultimatePitch: before(pitch) } }).upsells.ultimatePitch, pitch);
+  assert.equal(withConfigDefaults({ ...DEFAULT_CONFIG, upsells: { ultimatePitch: "Office pitch." } }).upsells.ultimatePitch, "Office pitch.");
+
+  const faq = INITIAL_FAQS.find((f) => f.id === "faq-2");
+  assert.match(faq.answer, /Ultimate See-It-Clean adds exterior termination cleanout, an airflow check at the outlet after cleaning,/);
+  assert.equal(refreshFaqs([{ ...faq, answer: before(faq.answer) }])[0].answer, faq.answer);
 });

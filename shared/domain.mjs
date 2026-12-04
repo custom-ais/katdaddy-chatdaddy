@@ -1,5 +1,5 @@
 import { DEFAULT_MESSAGE_TEMPLATES, validateMessageTemplates } from './message-templates.mjs';
-import {SERVICE_CATALOG,RETIRED_FAMILIES,RENAMED_SERVICES,effectiveFamily,lineForService,addOnLines,RECENT_SERVICE_DISCOUNT,RECENT_SERVICE_DISCOUNT_CENTS,DEFAULT_UPSELLS,bundleSavings} from './catalog.mjs';
+import {SERVICE_CATALOG,RETIRED_FAMILIES,RENAMED_SERVICES,REWORDED_SERVICES,effectiveFamily,lineForService,addOnLines,RECENT_SERVICE_DISCOUNT,RECENT_SERVICE_DISCOUNT_CENTS,DEFAULT_UPSELLS,upsellSettings,bundleSavings} from './catalog.mjs';
 import {difficultyMinutes} from './airflow.mjs';
 import {EMAIL_REQUIRED} from './email-privacy.mjs';
 import {ARRIVAL_SPACINGS,validOpenWeek} from './business-hours.mjs';
@@ -174,15 +174,14 @@ export const withConfigDefaults = saved => {
  c.messageTemplates=templates===undefined?{...DEFAULT_MESSAGE_TEMPLATES}:templates&&typeof templates==='object'&&!Array.isArray(templates)?{...DEFAULT_MESSAGE_TEMPLATES,...templates}:templates;
  const pacing=saved?.revenuePacing;
  if(pacing&&typeof pacing==='object'&&!Array.isArray(pacing))c.revenuePacing={...DEFAULT_CONFIG.revenuePacing,...pacing};
- const upsells=saved?.upsells;
- c.upsells=upsells&&typeof upsells==='object'&&!Array.isArray(upsells)?{...DEFAULT_CONFIG.upsells,...upsells}:{...DEFAULT_CONFIG.upsells};
+ c.upsells=upsellSettings(saved);
  const gates=saved?.integrations;
  c.integrations=gates===undefined?{...DEFAULT_CONFIG.integrations}:gates&&typeof gates==='object'&&!Array.isArray(gates)?{...DEFAULT_CONFIG.integrations,...gates}:gates;
  // Settings saved before the office's coverage list switch to it once; later edits in Settings stand.
  // The office's Nov 2 2026 assessment description replaces older saved wording once; later edits stand.
  if((saved?.assessmentProcessVersion||0)<ASSESSMENT_PROCESS_VERSION){c.assessmentProcess=DEFAULT_CONFIG.assessmentProcess;c.assessmentProcessVersion=ASSESSMENT_PROCESS_VERSION;}
  if((saved?.coverageVersion||0)<COVERAGE_VERSION){c.serviceZips=[...COVERAGE_IN];c.travelZips=[...COVERAGE_TRAVEL];c.coverageVersion=COVERAGE_VERSION;}
- if(Array.isArray(saved?.services)){const ids=new Set(saved.services.map(x=>x.id));c.services=[...saved.services.map(x=>RETIRED_FAMILIES.has(x.family)?{...x,active:false}:RENAMED_SERVICES[x.id]?.was===x.name?{...x,name:RENAMED_SERVICES[x.id].now}:x),...SERVICE_CATALOG.filter(x=>!ids.has(x.id))];}
+ if(Array.isArray(saved?.services)){const ids=new Set(saved.services.map(x=>x.id));const refresh=x=>{if(RETIRED_FAMILIES.has(x.family))return{...x,active:false};const named=RENAMED_SERVICES[x.id],worded=REWORDED_SERVICES[x.id];return named?.was===x.name||worded?.was===x.description?{...x,...(named?.was===x.name&&{name:named.now}),...(worded?.was===x.description&&{description:worded.now})}:x;};c.services=[...saved.services.map(refresh),...SERVICE_CATALOG.filter(x=>!ids.has(x.id))];}
  return c;
 };
 /** "Text confirmations" is the switch for every text to customers: with it off, the phone code isn't sent either. */
