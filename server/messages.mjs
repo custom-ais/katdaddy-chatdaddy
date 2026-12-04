@@ -32,7 +32,7 @@ export function emailUpsells(appt, config) {
     try {
       const route = appt.route === "bundle" ? "bundle" : "cleaning";
       const now = serviceQuote(route, config, { package: "premium", property: appt.property || {} }), up = serviceQuote(route, config, { package: "ultimate", property: appt.property || {} });
-      if (up.priceCents > now.priceCents) out.push({ key: "ultimate", title: "Upgrade to Ultimate Protection", price: `+${money(up.priceCents - now.priceCents)}`, was: "", text: `Adds ${sentence(u.ultimatePitch)}` });
+      if (up.priceCents > now.priceCents) out.push({ key: "ultimate", title: "Upgrade to Ultimate See-It-Clean", price: `+${money(up.priceCents - now.priceCents)}`, was: "", text: `Adds ${sentence(u.ultimatePitch)}` });
     } catch {}
   }
   return out;

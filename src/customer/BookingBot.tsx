@@ -1466,7 +1466,7 @@ export function BookingBot({ embedded = false, preview = false }: { embedded?: b
   const chooseUpsell = (sel: { dryerflex: boolean; fogging: boolean; ultimate: boolean }) => {
     remember('contact');
     const d = { ...draft, addOns: { ...(draft.addOns || {}), dryerflex: sel.dryerflex && !sel.ultimate, fogging: sel.fogging, toolRetrieval: false }, upgrade: sel.ultimate ? 'ultimate' : undefined };
-    const chosen = [sel.ultimate && 'the Ultimate Protection upgrade', sel.dryerflex && !sel.ultimate && 'the DryerFlex upgrade', sel.fogging && 'the sanitizing fog treatment'].filter(Boolean);
+    const chosen = [sel.ultimate && 'the Ultimate See-It-Clean upgrade', sel.dryerflex && !sel.ultimate && 'the DryerFlex upgrade', sel.fogging && 'the sanitizing fog treatment'].filter(Boolean);
     say('user', chosen.length ? `Add ${chosen.join(' and ')}` : 'No thanks');
     setDraft(d);
     setPicked([]);

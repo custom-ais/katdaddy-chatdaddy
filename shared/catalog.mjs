@@ -19,9 +19,9 @@ export const SERVICE_CATALOG = [
   s("premium-1", "premium", "1-story", "Premium 1-2-3 See-It-Clean", PREMIUM, "Cleaning", 179, 60),
   s("premium-2", "premium", "2-story", "Premium 1-2-3 See-It-Clean (2 Story)", `${PREMIUM}—First floor laundry room.`, "Cleaning", 219, 90),
   s("premium-2up", "premium", "2-story-upstairs", "Premium 1-2-3 See-It-Clean (2 Story, Upstairs)", `${PREMIUM}—Second floor laundry room.`, "Cleaning", 199, 75),
-  s("ultimate-1", "ultimate", "1-story", "Ultimate Protection", `${ULTIMATE}.`, "Cleaning", 299, 120),
-  s("ultimate-2", "ultimate", "2-story", "Ultimate Protection (2 Story)", `${ULTIMATE}—First floor laundry room.`, "Cleaning", 339, 135),
-  s("ultimate-2up", "ultimate", "2-story-upstairs", "Ultimate Protection (2 Story, Upstairs)", `${ULTIMATE}—Second floor laundry room.`, "Cleaning", 319, 135),
+  s("ultimate-1", "ultimate", "1-story", "Ultimate See-It-Clean", `${ULTIMATE}.`, "Cleaning", 299, 120),
+  s("ultimate-2", "ultimate", "2-story", "Ultimate See-It-Clean (2 Story)", `${ULTIMATE}—First floor laundry room.`, "Cleaning", 339, 135),
+  s("ultimate-2up", "ultimate", "2-story-upstairs", "Ultimate See-It-Clean (2 Story, Upstairs)", `${ULTIMATE}—Second floor laundry room.`, "Cleaning", 319, 135),
   s("inspection-1", "inspection", "1-story", "Dryer Vent Safety Inspection", `${INSPECTION}.`, "Inspection", 119, 60),
   s("inspection-2", "inspection", "2-story", "Dryer Vent Safety Inspection (2 Story)", `${INSPECTION}—First floor laundry room.`, "Inspection", 139, 75),
   s("inspection-2up", "inspection", "2-story-upstairs", "Dryer Vent Safety Inspection (2 Story, Upstairs)", `${INSPECTION}—Second floor laundry room.`, "Inspection", 129, 75),
@@ -46,7 +46,7 @@ export const SERVICE_CATALOG = [
 /** How each package is presented in chat. Order = menu order. */
 export const PACKAGES = {
   premium: { label: "Premium 1-2-3", short: "Premium 1-2-3 See-It-Clean", badge: "Most popular", pitch: "professional cleaning from the appliance to the exterior termination, with live camera proof before and after, full-path rotary brushing and a sealed HEPA vacuum" },
-  ultimate: { label: "Ultimate Protection", short: "Ultimate Protection", badge: "Most protection", pitch: "everything in Premium 1-2-3, plus exterior termination cleanout, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and wool dryer balls" },
+  ultimate: { label: "Ultimate See-It-Clean", short: "Ultimate See-It-Clean", badge: "Most protection", pitch: "everything in Premium 1-2-3, plus exterior termination cleanout, a DryerFlex transition upgrade, before-and-after photos, a 3-year parts and labor warranty, and wool dryer balls" },
   inspection: { label: "Safety Inspection", short: "Dryer Vent Safety Inspection", badge: "Detailed report", pitch: "a full inspection with in-duct camera photos, airflow velocity testing and a marked-up photo report; the fee applies toward approved repairs" },
   express: { label: "Express", short: "Express Vent Cleaning", pitch: "vent-only cleaning with a live camera inspection, for when no dryer is installed" },
   postservice: { label: "Post-Service", short: "Post-Service Vent Cleaning", pitch: "vent cleaning with dryer disconnect and reconnect, before-and-after photos, and airflow verification (no lint screen, cavity, or drum cleaning)" },
@@ -56,6 +56,15 @@ export const PACKAGES = {
 };
 /** Packages retired on Oct 30 2026 when the online packages were matched to the website. */
 export const RETIRED_FAMILIES = new Set(["essential", "performance", "total"]);
+/**
+ * Dec 4 2026: Ultimate Protection became Ultimate See-It-Clean. Saved Services rows still carrying
+ * the old default name take the new one; a name the office typed itself is left alone.
+ */
+export const RENAMED_SERVICES = Object.freeze({
+  "ultimate-1": { was: "Ultimate Protection", now: "Ultimate See-It-Clean" },
+  "ultimate-2": { was: "Ultimate Protection (2 Story)", now: "Ultimate See-It-Clean (2 Story)" },
+  "ultimate-2up": { was: "Ultimate Protection (2 Story, Upstairs)", now: "Ultimate See-It-Clean (2 Story, Upstairs)" },
+});
 export const TIERS = ["premium", "ultimate"];
 export const MORE = ["inspection", "express", "postservice", "nest", "restoration", "emergency"];
 const VARIANT_FAMILIES = new Set(["premium", "ultimate", "inspection", "express", "postservice"]);

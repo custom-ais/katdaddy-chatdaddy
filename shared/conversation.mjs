@@ -12,7 +12,7 @@
 //     if safe, don't use the dryer) and waits until the customer says everyone is safe; then it
 //     carries on down the emergency path. Overheating, shutting off mid-cycle, running hot
 //     or a burning smell is explained as a significant airflow restriction (don't use the dryer
-//     until it's cleaned; Ultimate Protection suggested) and the booking carries on
+//     until it's cleaned; Ultimate See-It-Clean suggested) and the booking carries on
 //   • a repair-first visit starts with an assessment; repairs are quoted separately
 //   • cleaning + a possible problem is offered Cleaning + Assessment ($239 for a 1-story home), added
 //     only on a yes; just the cleaning stays available: if damage keeps the technician from cleaning,
@@ -212,7 +212,7 @@ const CLOG = /\b(clog\w*|blocked|blockage|no airflow|lint (?:buildup|build-up))\
 const UNKNOWN = /^(?:(?:um+|uh+|hmm+|honestly|actually|sorry|oh)[,.]? )*(?:i(?:'m| am)? )?(?:(?:really |honestly |actually )?(?:don'?t|do not)(?: really)? know|dunno|idk|not (?:really |totally |100% |quite )?sure|unsure|unknown|no idea|i have no idea|no clue|not certain|beats me)(?: (?:to be honest|tbh|honestly|lol|sorry|either))?[.!?]*$/;
 const PICKS = [
   ["premium", /^premium(?: 1-2-3)?\b/],
-  ["ultimate", /^ultimate(?: protection)?\b/],
+  ["ultimate", /^ultimate(?: see-it-clean| protection)?\b/], // "Ultimate Protection" until Dec 4 2026
   ["inspection", /^(?:dryer vent )?(?:safety )?inspection\b|^safety inspection\b/],
   ["premium", /^(?:essential|performance)\b/], // earlier package names
   ["ultimate", /^total(?: system)?\b/],
@@ -654,7 +654,7 @@ const answered = (s, key) => {
 
 /**
  * The recommended See-It-Clean package from everything the customer told us.
- * Premium 1-2-3 is the standard pick. Ultimate Protection when drying shows a significant restriction
+ * Premium 1-2-3 is the standard pick. Ultimate See-It-Clean when drying shows a significant restriction
  * (3+ cycles, still damp, or an airflow error code), for a stacked or pedestal setup (its DryerFlex upgrade fixes a
  * crushed transition hose), or when 2-cycle drying comes with a vent
  * that's overdue for cleaning or a stacked/pedestal setup that crushes the transition hose.
@@ -735,7 +735,7 @@ export function airflowAnalysis(p = {}, recommended = recommendTier(p)) {
   );
   parts.push(
     recommended === "ultimate"
-      ? "That's why I recommend **Ultimate Protection**: it adds exterior termination cleanout and a DryerFlex transition upgrade to restore full airflow, with a 3-year parts and labor warranty."
+      ? "That's why I recommend **Ultimate See-It-Clean**: it adds exterior termination cleanout and a DryerFlex transition upgrade to restore full airflow, with a 3-year parts and labor warranty."
       : "That's why I recommend **Premium 1-2-3 See-It-Clean**: a full-path cleaning from the appliance to the termination, with live camera proof before and after.",
   );
   parts.push("Symptoms aren't a diagnosis, and this airflow reading is an estimate based on your answers.");
@@ -797,7 +797,7 @@ export function airflowSummary(p = {}, recommended = recommendTier(p)) {
     : p.recentService === "Yes" && sym.includes("two") ? "Since the dryer is new or just serviced, the slow drying is coming from the vent, not the dryer."
     : "";
   const pitch = recommended === "ultimate"
-    ? "That's why I recommend **Ultimate Protection**, our most comprehensive package: it cleans the full path, clears the exterior termination, and replaces the transition hose with a crush-resistant DryerFlex, backed by a 3-year parts and labor warranty. If a complete clog or nest has to be removed, you get $50 off that removal."
+    ? "That's why I recommend **Ultimate See-It-Clean**, our most comprehensive package: it cleans the full path, clears the exterior termination, and replaces the transition hose with a crush-resistant DryerFlex, backed by a 3-year parts and labor warranty. If a complete clog or nest has to be removed, you get $50 off that removal."
     : eff || sym.includes("error")
       ? "I recommend **Premium 1-2-3 See-It-Clean**: a full-path cleaning from the dryer to the outside, with live camera footage before and after so you can see the airflow come back."
       : "I recommend **Premium 1-2-3 See-It-Clean** to keep it that way: a full-path cleaning with live camera footage before and after.";
@@ -1430,7 +1430,7 @@ export function turn(text, current, config = DEFAULT_CONFIG, faqs = [], opts = {
     return next();
   }
   // Heat is a sign of a significant airflow restriction, not an emergency stop: explain it, suggest
-  // Ultimate Protection for a cleaning, and keep going. Smoke, fire and gas were handled above.
+  // Ultimate See-It-Clean for a cleaning, and keep going. Smoke, fire and gas were handled above.
   if (safety === "stop") {
     if (!s.intent) {
       startIntent("cleaning");
@@ -1441,7 +1441,7 @@ export function turn(text, current, config = DEFAULT_CONFIG, faqs = [], opts = {
       warn = [
         "Significant airflow restrictions keep hot air from venting properly, so heat builds up inside the dryer, which is extremely dangerous.",
         "If your dryer is shutting off mid-cycle, running hot, or smells like it's burning, we strongly suggest that you don't use it until your dryer and dryer vent have been cleaned properly by a professional.",
-        cleaning ? "For significant airflow restrictions, we suggest the **Ultimate Protection** package." : "",
+        cleaning ? "For significant airflow restrictions, we suggest the **Ultimate See-It-Clean** package." : "",
         "If you ever see smoke or flames, leave the home and call 911.",
       ].filter(Boolean).join(" ");
       s.heatWarned = true;

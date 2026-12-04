@@ -45,7 +45,7 @@ test("edited wording, the regular price and the deal amount reach the offer and 
   assert.equal(up.ultimate.pitch, "the works");
   assert.equal(fogLine(cfg).cents, 7900 - 1500, "the booked price uses the same deal");
   const email = emailUpsells(appt, cfg);
-  assert.deepEqual(email.map((u) => [u.key, u.title]), [["dryerflex", "Flex hose"], ["fogging", "Vent fog"], ["ultimate", "Upgrade to Ultimate Protection"]]);
+  assert.deepEqual(email.map((u) => [u.key, u.title]), [["dryerflex", "Flex hose"], ["fogging", "Vent fog"], ["ultimate", "Upgrade to Ultimate See-It-Clean"]]);
   assert.equal(email[0].text, "Lasts for years. Never kinks.");
   assert.equal(email[0].learnMore, undefined);
   assert.equal(email[2].text, "Adds the works.");

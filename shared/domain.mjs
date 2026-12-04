@@ -1,5 +1,5 @@
 import { DEFAULT_MESSAGE_TEMPLATES, validateMessageTemplates } from './message-templates.mjs';
-import {SERVICE_CATALOG,RETIRED_FAMILIES,effectiveFamily,lineForService,addOnLines,RECENT_SERVICE_DISCOUNT,RECENT_SERVICE_DISCOUNT_CENTS,DEFAULT_UPSELLS,bundleSavings} from './catalog.mjs';
+import {SERVICE_CATALOG,RETIRED_FAMILIES,RENAMED_SERVICES,effectiveFamily,lineForService,addOnLines,RECENT_SERVICE_DISCOUNT,RECENT_SERVICE_DISCOUNT_CENTS,DEFAULT_UPSELLS,bundleSavings} from './catalog.mjs';
 import {difficultyMinutes} from './airflow.mjs';
 import {EMAIL_REQUIRED} from './email-privacy.mjs';
 import {ARRIVAL_SPACINGS,validOpenWeek} from './business-hours.mjs';
@@ -182,7 +182,7 @@ export const withConfigDefaults = saved => {
  // The office's Nov 2 2026 assessment description replaces older saved wording once; later edits stand.
  if((saved?.assessmentProcessVersion||0)<ASSESSMENT_PROCESS_VERSION){c.assessmentProcess=DEFAULT_CONFIG.assessmentProcess;c.assessmentProcessVersion=ASSESSMENT_PROCESS_VERSION;}
  if((saved?.coverageVersion||0)<COVERAGE_VERSION){c.serviceZips=[...COVERAGE_IN];c.travelZips=[...COVERAGE_TRAVEL];c.coverageVersion=COVERAGE_VERSION;}
- if(Array.isArray(saved?.services)){const ids=new Set(saved.services.map(x=>x.id));c.services=[...saved.services.map(x=>RETIRED_FAMILIES.has(x.family)?{...x,active:false}:x),...SERVICE_CATALOG.filter(x=>!ids.has(x.id))];}
+ if(Array.isArray(saved?.services)){const ids=new Set(saved.services.map(x=>x.id));c.services=[...saved.services.map(x=>RETIRED_FAMILIES.has(x.family)?{...x,active:false}:RENAMED_SERVICES[x.id]?.was===x.name?{...x,name:RENAMED_SERVICES[x.id].now}:x),...SERVICE_CATALOG.filter(x=>!ids.has(x.id))];}
  return c;
 };
 /** "Text confirmations" is the switch for every text to customers: with it off, the phone code isn't sent either. */
