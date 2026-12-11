@@ -289,6 +289,15 @@ function describeKind(kind, d) {
   switch (kind) {
     case "jobber.calendar_unavailable":
       return { title: "BOB couldn't read tasks and events from Jobber", detail: `${str(d.reason) ? `${str(d.reason)} ` : ""}Until this is fixed, BOB still avoids Jobber visits and assessments, but not tasks or events (like time off or meetings). Send this to support.`, tone: "problem" };
+    case "assistant.failed":
+    case "assistant.recovered": {
+      const services = { gemini: "Gemini", openai: "OpenAI" };
+      const words = { timeout: "too slow", overloaded: "overloaded", rate_limited: "usage limit hit", server_error: "internal error", network: "couldn't be reached", bad_key: "rejected the API key", model_not_found: "model setting out of date", blocked: "declined the message", incomplete: "answer cut off", unreadable: "unreadable answer", rejected: "refused the request" };
+      const tried = (Array.isArray(d.tried) ? d.tried : []).map((t) => `${services[t?.provider] || "AI"} (${words[t?.reason] || plainCode(t?.reason) || "failed"})`);
+      const fix = (Array.isArray(d.tried) ? d.tried : []).some((t) => t?.reason === "bad_key") ? " Check the AI service's API key in Vercel." : (Array.isArray(d.tried) ? d.tried : []).some((t) => t?.reason === "model_not_found") ? " The AI model setting in Vercel needs updating." : "";
+      if (kind === "assistant.failed") return { title: "BOB's AI couldn't read a customer's message, so BOB answered from its built-in rules", detail: `${tried.length ? `Tried: ${tried.join(", ")}.` : str(d.reason) ? `Reason: ${words[d.reason] || plainCode(d.reason)}.` : ""}${fix}`.trim(), tone: "attention" };
+      return { title: d.answeredBy && d.answeredBy !== d.tried?.[0]?.provider ? `BOB's AI had a problem, so ${services[d.answeredBy] || "the other AI service"} answered instead` : "BOB's AI had a hiccup but answered on the second try", detail: `${tried.length ? `Failed first: ${tried.join(", ")}.` : ""}${fix} Shown at most once an hour.`.trim(), tone: fix ? "attention" : "info" };
+    }
     case "confirmation.result": {
       const sent = (v) => ["accepted", "sent"].includes(v);
       const why = {

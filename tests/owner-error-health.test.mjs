@@ -22,7 +22,7 @@ test('connection error callback runs after save only on a transition for the cur
   await healthy();
   await assert.rejects(failing());
   await assert.rejects(failing());
-  assert.deepEqual(events, [{ name: 'email', operation: 'send_email', at: 12345 }]);
+  assert.deepEqual(events, [{ name: 'email', operation: 'send_email', at: 12345, reason: '', failures: 1, since: 12345 }]);
   await healthy();
   await assert.rejects(failing());
   assert.equal(events.length, 2);
@@ -62,9 +62,12 @@ test('health transitions dispatch owner alerts once per connection bucket withou
   h.advance(21_600_000);
   await healthy(); await assert.rejects(failing());
   assert.equal(h.twilio.calls.length, 2);
-  for (const name of ['verification', 'assistant', 'email', 'sms', 'database']) {
+  for (const name of ['verification', 'email', 'sms', 'database']) {
     await assert.rejects(health.observe(name, 'synthetic_operation', async () => { throw new Error('PRIVATE raw failure'); })());
   }
+  assert.equal(h.twilio.calls.length, 4);
+  // The AI assistant falls back to BOB's rules, so only a failure that keeps happening is texted.
+  for (let i = 0; i < 3; i++) await assert.rejects(health.observe('assistant', 'synthetic_operation', async () => { throw new Error('PRIVATE raw failure'); })());
   assert.equal(h.twilio.calls.length, 5);
   assert.doesNotMatch(JSON.stringify(h.twilio.calls.map(call => call[2])), /PRIVATE|6235559999|100 Test St|raw failure/);
 });

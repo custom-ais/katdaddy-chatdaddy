@@ -7,13 +7,24 @@ export function createConnectionHealth({store,env={},clock=Date.now,maxAgeMs=15*
   const enabled=(name,c)=>name==='database'||(name==='assistant'?c.aiAssistant!==false:c.integrations?.[name]!==false);
   const key=name=>`connection-observation:v1:${name}`;
   async function context(name){const c=await store.config();const rev=name==='jobber'?hash(['jobber',await jobber?.accountIdentityRevision?.()]):revision(name,c);return {enabled:enabled(name,c),revision:rev,provider:c.aiProvider||'gemini'};}
-  async function record(name,operation,status,meaning,before){
+  // The AI assistant has a fallback (BOB's own rules) and an occasional slow or busy moment is
+  // normal, so the owner is only texted when it keeps failing: 3 failures in a row, or still failing
+  // 10 minutes after the first. Every other connection alerts on its first failure, as before.
+  const PERSISTENT={assistant:{failures:3,ms:600_000}};
+  async function record(name,operation,status,meaning,before,reason=''){
     try{
       const now=await context(name);if(!now.enabled||before.revision!==now.revision)return;
       const prior=await store.kvGet(key(name));const at=clock();
-      await store.kvSet(key(name),{revision:now.revision,status,operation,meaning,checkedAt:at,lastSuccessAt:status==='healthy'?at:prior?.revision===now.revision?prior.lastSuccessAt||null:null});
-      if(status==='error'&&!(prior?.revision===now.revision&&prior.status==='error')){
-        try{await onError?.({name,operation,at});}catch{}
+      const same=prior?.revision===now.revision,failing=status==='error',continuing=failing&&same&&prior.status==='error';
+      const failStreak=failing?(continuing?(prior.failStreak||1)+1:1):0;
+      const failingSince=failing?(continuing?(prior.failingSince??prior.checkedAt??at):at):null;
+      // Records saved before streaks existed count as already reported.
+      const reported=continuing&&(prior.alerted??true);
+      const rule=PERSISTENT[name];
+      const due=failing&&!reported&&(!rule||failStreak>=rule.failures||at-failingSince>=rule.ms);
+      await store.kvSet(key(name),{revision:now.revision,status,operation,meaning,checkedAt:at,lastSuccessAt:status==='healthy'?at:same?prior.lastSuccessAt||null:null,failStreak,failingSince,alerted:failing?reported||due:false,reason:failing?String(reason||'').slice(0,30):''});
+      if(due){
+        try{await onError?.({name,operation,at,reason:String(reason||''),failures:failStreak,since:failingSince});}catch{}
       }
     }catch{} // Observability cannot undo a booking or successful provider request.
   }
@@ -25,7 +36,7 @@ export function createConnectionHealth({store,env={},clock=Date.now,maxAgeMs=15*
         if(before?.enabled&&(!provider||before.provider===provider))await record(name,operation,valid(result)?'healthy':'error',meaning,before);
         return result;
       }catch(error){
-        if(before?.enabled&&(!provider||before.provider===provider)&&error?.code!=='INTEGRATION_DISABLED')await record(name,operation,'error',meaning,before);
+        if(before?.enabled&&(!provider||before.provider===provider)&&error?.code!=='INTEGRATION_DISABLED')await record(name,operation,'error',meaning,before,/^[a-z_]{1,30}$/.test(error?.reason||'')?error.reason:'');
         throw error;
       }
     };

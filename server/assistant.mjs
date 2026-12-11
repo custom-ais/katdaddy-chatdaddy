@@ -266,7 +266,16 @@ function parseJson(text) {
   return JSON.parse(raw.slice(start, end + 1));
 }
 
-export function createAssistant({ env = process.env, fetchImpl = globalThis.fetch, timeoutMs = 9000, voiceTimeoutMs = 6000, generate, recordUsage } = {}) {
+// Why an AI call failed, in one word (never the provider's own text, which can echo the prompt).
+const failed = (provider, reason) => Object.assign(new Error(`${provider}: ${reason}`), { provider, reason });
+const timedOut = (error) => error?.name === "TimeoutError" || error?.name === "AbortError";
+const statusReason = (status, message = "") =>
+  status === 429 ? "rate_limited" : status === 503 ? "overloaded" : status >= 500 ? "server_error"
+    : status === 401 || status === 403 || /api[ _-]?key/i.test(message) ? "bad_key" : status === 404 ? "model_not_found" : "rejected";
+// Worth asking the same service again: it was busy, not misconfigured.
+const BUSY = new Set(["rate_limited", "overloaded", "server_error", "network", "incomplete"]);
+
+export function createAssistant({ env = process.env, fetchImpl = globalThis.fetch, timeoutMs = 7000, retryTimeoutMs = 5000, budgetMs = 13000, voiceTimeoutMs = 6000, generate, recordUsage, wait = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
   const key = env.GEMINI_API_KEY || "";
   const model = env.GEMINI_MODEL || "gemini-3.8-flash";
   const openaiKey = env.OPENAI_API_KEY || "";
@@ -295,28 +304,34 @@ export function createAssistant({ env = process.env, fetchImpl = globalThis.fetc
       },
     });
     for (let attempt = 0; attempt < 3; attempt++) {
-      const r = await fetchImpl(`${ENDPOINT}/${encodeURIComponent(model)}:generateContent`, {
-        method: "POST",
-        redirect: "error",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-        body: JSON.stringify(body(useSchema, useThinking)),
-        signal: AbortSignal.timeout(limitMs),
-      });
+      let r;
+      try {
+        r = await fetchImpl(`${ENDPOINT}/${encodeURIComponent(model)}:generateContent`, {
+          method: "POST",
+          redirect: "error",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+          body: JSON.stringify(body(useSchema, useThinking)),
+          signal: AbortSignal.timeout(limitMs),
+        });
+      } catch (error) { throw failed("gemini", timedOut(error) ? "timeout" : "network"); }
       const data = await r.json().catch(() => ({}));
       if (r.ok) {
         await recordCompletion("gemini", jsonSchema, model, data);
-        const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
-        return parseJson(text);
+        const candidate = data?.candidates?.[0];
+        if (!candidate && data?.promptFeedback?.blockReason) throw failed("gemini", "blocked");
+        if (/^(?:SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII|RECITATION)$/.test(candidate?.finishReason || "")) throw failed("gemini", "blocked");
+        const text = candidate?.content?.parts?.map((p) => p.text || "").join("") || "";
+        try { return parseJson(text); } catch { throw failed("gemini", "incomplete"); }
       }
       const message = String(data?.error?.message || "");
       // Older or newer models may not accept every option: drop it once and retry.
       if (r.status === 400 && useSchema && /schema/i.test(message)) { useSchema = false; continue; }
       if (r.status === 400 && useThinking && /think/i.test(message)) { useThinking = false; continue; }
-      const error = new Error(`Gemini request failed (${r.status}).`);
+      const error = failed("gemini", statusReason(r.status, message));
       error.status = r.status;
       throw error;
     }
-    throw new Error("Gemini request options were rejected.");
+    throw failed("gemini", "rejected");
   }
 
   // OpenAI strict structured output requires every property to be required and
@@ -330,7 +345,8 @@ export function createAssistant({ env = process.env, fetchImpl = globalThis.fetc
 
   async function callOpenAI(system, prompt, jsonSchema = schema, limitMs = timeoutMs) {
     const voice = jsonSchema === voiceSchema;
-    const r = await fetchImpl("https://api.openai.com/v1/chat/completions", {
+    let r;
+    try { r = await fetchImpl("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       redirect: "error",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${openaiKey}` },
@@ -342,13 +358,49 @@ export function createAssistant({ env = process.env, fetchImpl = globalThis.fetc
         max_completion_tokens: 1024,
       }),
       signal: AbortSignal.timeout(limitMs),
-    });
-    if (!r.ok) throw new Error("OpenAI request failed.");
+    }); } catch (error) { throw failed("openai", timedOut(error) ? "timeout" : "network"); }
+    if (!r.ok) {
+      const data = await r.json().catch(() => ({}));
+      throw failed("openai", statusReason(r.status, String(data?.error?.message || "")));
+    }
     const data = await r.json().catch(() => ({}));
     await recordCompletion("openai", jsonSchema, openaiModel, data);
     const choice = data?.choices?.[0];
-    if (choice?.finish_reason !== "stop" || choice?.message?.refusal || typeof choice?.message?.content !== "string") throw new Error("OpenAI did not return a complete interpretation.");
-    return parseJson(choice.message.content);
+    if (choice?.message?.refusal || choice?.finish_reason === "content_filter") throw failed("openai", "blocked");
+    if (choice?.finish_reason !== "stop" || typeof choice?.message?.content !== "string") throw failed("openai", "incomplete");
+    try { return parseJson(choice.message.content); } catch { throw failed("openai", "incomplete"); }
+  }
+
+  const callers = { gemini: callGemini, openai: callOpenAI };
+  const ready = { gemini: Boolean(key), openai: Boolean(openaiKey) };
+  /**
+   * Read a message with the selected service, and don't give up on the first bad moment: a busy
+   * service (overloaded, rate limited, an internal error, a dropped connection, a cut-off answer)
+   * is asked once more; then the other service, when it's set up. A slow service isn't asked again,
+   * because the customer has already waited. Everything fits in budgetMs.
+   * Returns { out, tried } where tried lists the failed attempts ({ provider, reason }).
+   */
+  async function resilient(provider, system, prompt) {
+    const deadline = Date.now() + budgetMs, tried = [];
+    const attempt = async (p, cap) => {
+      const limit = Math.min(cap, deadline - Date.now());
+      if (limit < 2000) return { skipped: true };
+      try { return { out: await callers[p](system, prompt, schema, limit) }; }
+      catch (error) { const reason = error?.reason || "failed"; tried.push({ provider: p, reason }); return { reason }; }
+    };
+    let r = await attempt(provider, timeoutMs);
+    if ("out" in r) return { out: r.out, tried };
+    if (BUSY.has(r.reason)) {
+      await wait(r.reason === "rate_limited" ? 800 : 400);
+      r = await attempt(provider, retryTimeoutMs);
+      if ("out" in r) return { out: r.out, tried };
+    }
+    const other = provider === "gemini" ? "openai" : "gemini";
+    if (ready[other]) {
+      r = await attempt(other, retryTimeoutMs);
+      if ("out" in r) return { out: r.out, tried, answeredBy: other };
+    }
+    throw Object.assign(new Error("No AI service answered."), { tried });
   }
 
   function adapter(provider, configured, selectedModel, call, injected) {
@@ -360,11 +412,17 @@ export function createAssistant({ env = process.env, fetchImpl = globalThis.fetc
           const kb = knowledge(config, faqs);
           const system = `${RULES}\n\nKNOWLEDGE:\n${kb}`;
           const prompt = `${context(session, options)}\n\nCUSTOMER'S LATEST MESSAGE:\n"""${String(text).slice(0, 2000)}"""\n\nReturn the JSON object only.`;
-          const out = injected ? await injected({ system, prompt, schema }) : await call(system, prompt);
-          return normalizeResult(out, { config, faqs, options, kb });
-        } catch {
-          // Never expose provider bodies, credentials, prompts or network errors.
-          throw Object.assign(new Error("Selected AI provider could not interpret this message."), { code: "AI_PROVIDER_FAILED" });
+          let out, tried = [], answeredBy = provider;
+          if (injected) out = await injected({ system, prompt, schema });
+          else ({ out, tried, answeredBy = provider } = await resilient(provider, system, prompt));
+          const result = normalizeResult(out, { config, faqs, options, kb });
+          // It answered, but not on the first try: say so, so the office can see a service struggling.
+          if (tried.length) Object.defineProperty(result, "recovered", { value: { tried, answeredBy }, enumerable: false });
+          return result;
+        } catch (error) {
+          // Never expose provider bodies, credentials, prompts or network errors: only one-word reasons.
+          const tried = Array.isArray(error?.tried) ? error.tried : error?.reason ? [{ provider, reason: error.reason }] : [{ provider, reason: "unreadable" }];
+          throw Object.assign(new Error("Selected AI provider could not interpret this message."), { code: "AI_PROVIDER_FAILED", reason: tried.at(-1)?.reason || "failed", tried });
         }
       },
 

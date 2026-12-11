@@ -60,7 +60,8 @@ export async function notifyOwnerError({ store, kind, details = {}, ownerConsent
     if (!Number.isFinite(at) || !Number.isFinite(new Date(at).getTime())) return skip('invalid_time');
     const initial = await gate();
     if (initial.reason) return skip(initial.reason);
-    const text = ownerErrorSms(kind, { appointmentId: metadata.appointmentId, at });
+    const reason = /^[a-z_]{1,30}$/.test(details.reason || '') ? details.reason : '';
+    const text = ownerErrorSms(kind, { appointmentId: metadata.appointmentId, at, ...(connection && reason ? { reason } : {}), ...(connection && Number.isInteger(details.failures) && details.failures > 1 ? { failures: details.failures } : {}) });
     key = booking ? `owner-error-sms:booking:${kind}:${metadata.appointmentId}` : `owner-error-sms:connection:${kind}:${Math.floor(at / SIX_HOURS)}`;
     record = { ...metadata, provider, at, status: 'attempting' };
     let claimed;

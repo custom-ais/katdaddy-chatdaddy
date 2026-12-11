@@ -225,7 +225,12 @@ export function ownerErrorSms(kind, details = {}) {
     case 'booking_jobber_failed': return `Custom-AIs ChatDaddy alert: a customer could not finish booking because Jobber returned an error at ${time} Arizona time. Check your ChatDaddy dashboard. Reply STOP to opt out.`;
     case 'jobber': return `Custom-AIs ChatDaddy alert: online booking may be paused because the Jobber calendar connection failed at ${time} Arizona time. Check Settings > Connections in your ChatDaddy dashboard. Reply STOP to opt out.`;
     case 'verification': return `Custom-AIs ChatDaddy alert: customers may not be able to verify their phone and book because the phone-code service failed at ${time} Arizona time. Check Settings > Connections in your ChatDaddy dashboard. Reply STOP to opt out.`;
-    case 'assistant': return `Custom-AIs ChatDaddy alert: the AI assistant connection failed at ${time} Arizona time, so the chat may not understand typed answers. Check Settings > Connections in your ChatDaddy dashboard. Reply STOP to opt out.`;
+    // It keeps failing (a single slip isn't texted): how often, since when, and why, in plain words.
+    case 'assistant': if (Number.isInteger(details.failures) || details.reason) {
+      const why = { timeout: 'it was too slow to answer', overloaded: 'it was overloaded', rate_limited: 'its usage limit was hit', server_error: 'it had an internal error', network: "ChatDaddy couldn't reach it", bad_key: 'it rejected its API key (check the key in Vercel)', model_not_found: 'the AI model setting is out of date', blocked: 'it declined the messages', incomplete: 'its answers came back cut off' }[details.reason];
+      return `Custom-AIs ChatDaddy alert: the AI assistant keeps failing${Number.isInteger(details.failures) ? ` (${details.failures} times in a row)` : ''} since ${time} Arizona time${why ? `; ${why}` : ''}. The chat is answering from its built-in rules meanwhile. Check Settings > Connections in your ChatDaddy dashboard. Reply STOP to opt out.`;
+    }
+    return `Custom-AIs ChatDaddy alert: the AI assistant connection failed at ${time} Arizona time, so the chat may not understand typed answers. Check Settings > Connections in your ChatDaddy dashboard. Reply STOP to opt out.`;
     case 'email': return `Custom-AIs ChatDaddy alert: booking emails may not be sending because the email connection failed at ${time} Arizona time. Check Settings > Connections in your ChatDaddy dashboard. Reply STOP to opt out.`;
     default: throw new Error('Unsupported owner alert.');
   }
