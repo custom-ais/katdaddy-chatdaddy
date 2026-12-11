@@ -1139,6 +1139,13 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         // show under Activity → Warnings so the office can add the missing FAQ.
         if (result.session.commercial && !data.commercial) await record(req, "conversation.commercial", { stage: data.stage }, "info", Math.max(clock(), saidAt + 2));
         const asked = String(redactCode(body.message)).slice(0, 500);
+        // The AI didn't read this message (BOB answered from its rules), or did after a retry or from
+        // the other service. A struggling service is shown at most hourly, so a bad day can't flood activity.
+        if (result.aiError) await record(req, "assistant.failed", { reason: result.aiReason, tried: result.aiTried, stage: data.stage }, "warning");
+        else if (result.aiRecovered && !(await store.kvGet("diag:assistant-recovered").catch(() => null))) {
+          await store.kvSet("diag:assistant-recovered", true, 3600).catch(() => {});
+          await record(req, "assistant.recovered", { tried: result.aiRecovered.tried, answeredBy: result.aiRecovered.answeredBy }, result.aiRecovered.tried.some((t) => ["bad_key", "model_not_found"].includes(t.reason)) ? "warning" : "info");
+        }
         if (result.unanswered) await record(req, "conversation.unanswered_question", { text: asked, stage: data.stage, voiced: Boolean(result.voiced) }, "warning");
         if (result.aiRejected?.includes("answer")) await record(req, "conversation.ai_answer_blocked", { text: asked, stage: data.stage }, "warning");
         // Keep the state before this answer so the customer can go back and change it.

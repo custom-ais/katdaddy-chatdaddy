@@ -79,14 +79,15 @@ async function withVoice(result, { message, session, config, faqs, assistant }) 
  * @returns {{ session, reply, options, ..., via: 'rules' | 'ai' }}
  */
 export async function chatTurn(args) {
-  const result = await decide(args);
+  const note = {};
+  const result = { ...(await decide({ ...args, note })), ...(note.recovered ? { aiRecovered: note.recovered } : {}) };
   // Only typed messages get the voice: buttons and exact commands keep their fast, fixed replies.
   if (!result.voiceable) return result;
   const { voiceable, ...rest } = result;
   return withVoice(rest, args);
 }
 
-async function decide({ message, session, config, faqs, assistant, place = null }) {
+async function decide({ message, session, config, faqs, assistant, place = null, note = {} }) {
   const rules = () => ({ ...turn(message, session, config, faqs, place ? { place } : {}), via: "rules" });
   const aiOn = assistant?.configured && config.aiAssistant !== false;
   if (!aiOn) return rules();
@@ -104,8 +105,14 @@ async function decide({ message, session, config, faqs, assistant, place = null 
   try {
     ai = await assistant.interpret({ text: message, session, config, faqs });
   } catch (error) {
-    console.error("[assistant]", error.message);
-    return { ...rules(), aiError: true };
+    // Every service BOB tried failed: answer from the built-in rules, and say why (one word each).
+    console.error("[assistant]", error.message, (error.tried || []).map((t) => `${t.provider}:${t.reason}`).join(" ") || error.reason || "");
+    return { ...rules(), aiError: true, aiReason: error.reason || "failed", aiTried: Array.isArray(error.tried) ? error.tried : [] };
+  }
+  // It answered after a retry or from the other service.
+  if (ai?.recovered) {
+    note.recovered = ai.recovered;
+    console.warn("[assistant] recovered", ai.recovered.tried.map((t) => `${t.provider}:${t.reason}`).join(" "), "answered by", ai.recovered.answeredBy);
   }
 
   // Safety from Gemini can only escalate; BOB's own wording is used.

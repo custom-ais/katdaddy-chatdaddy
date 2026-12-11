@@ -51,18 +51,18 @@ test('OpenAI outputs pass identical command, price and confirmation guardrails',
   assert.equal(result.answer, null);
   assert.equal(result.lead, null);
 });
-test('OpenAI refusals, truncation, invalid JSON and provider/network errors fail safely with no retries', async () => {
-  for (const response of [
-    () => completion(output, { finish_reason: 'length' }),
-    () => completion(output, { message: { refusal: 'fake-secret refusal' } }),
-    () => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: 'fake-secret invalid' } }] })),
-    () => new Response('fake-secret provider error', { status: 401 }),
-    () => { throw new Error('fake-secret network'); },
+test('OpenAI refusals, truncation, invalid JSON and provider/network errors fail safely; only a busy moment is retried, once', async () => {
+  for (const [response, reason, expectedCalls] of [
+    [() => completion(output, { finish_reason: 'length' }), 'incomplete', 2],
+    [() => completion(output, { message: { refusal: 'fake-secret refusal' } }), 'blocked', 1],
+    [() => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: 'fake-secret invalid' } }] })), 'incomplete', 2],
+    [() => new Response('fake-secret provider error', { status: 401 }), 'bad_key', 1],
+    [() => { throw new Error('fake-secret network'); }, 'network', 2],
   ]) {
     let calls = 0;
-    const a = createAssistant({ env: { OPENAI_API_KEY: 'fake-secret' }, fetchImpl: async () => { calls++; return response(); } });
-    await assert.rejects(a.forProvider('openai').interpret(args()), error => error.code === 'AI_PROVIDER_FAILED' && !error.message.includes('fake-secret'));
-    assert.equal(calls, 1);
+    const a = createAssistant({ env: { OPENAI_API_KEY: 'fake-secret' }, wait: async () => {}, fetchImpl: async () => { calls++; return response(); } });
+    await assert.rejects(a.forProvider('openai').interpret(args()), error => error.code === 'AI_PROVIDER_FAILED' && !error.message.includes('fake-secret') && error.reason === reason && !JSON.stringify(error.tried).includes('fake-secret'));
+    assert.equal(calls, expectedCalls, reason);
   }
 });
 test('concurrent provider selection never changes another request or leaks keys across providers', async () => {

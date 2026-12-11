@@ -49,9 +49,9 @@ export async function bobRuntime(env = process.env) {
       return fetch(input, init);
     } });
     const ownerConsent = createOwnerConsent({ store });
-    const connectionHealth = createConnectionHealth({ store, env, jobber, onError: ({ name, at }) => {
+    const connectionHealth = createConnectionHealth({ store, env, jobber, onError: ({ name, at, reason, failures, since }) => {
       if (!['jobber', 'verification', 'assistant', 'email'].includes(name)) return;
-      return notifyOwnerError({ store, kind: name, details: { at }, ownerConsent, env,
+      return notifyOwnerError({ store, kind: name, details: { at: Number.isFinite(since) ? since : at, reason, failures }, ownerConsent, env,
         smsReady: c => c.integrations?.sms !== false && env.BOOKING_SMS_PROVIDER === 'twilio' && Boolean(twilio?.messagingConfigured),
         sendSms: (phone, text, options) => twilio.sendSms(phone, text, options), provider: 'Twilio' });
     } });
