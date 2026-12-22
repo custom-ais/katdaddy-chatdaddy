@@ -10,10 +10,13 @@ const second = "2026-12-15";
 const third = "2027-01-15";
 const appointment = (id, createdAt, extra = {}) => ({
   id, createdAt, scheduledAt: "2027-02-01T15:30:00Z", status: "confirmed", source: "ai_bot",
-  customerName: "Jane Doe", package: "Cleaning", jobber: { jobNumber: 99 }, price: 249.99, ...extra,
+  customerName: "Jane Doe", package: "Cleaning", jobber: { accountId: "AC", jobId: "J" + id, visitId: "V" + id, jobNumber: 99 },
+  price: 999, ...extra,
 });
+const completed = a => ({ status: "completed", completedAt: a.createdAt, revenueCents: 24999 });
 const statement = (period, appointments, options = {}) => buildBillingStatement({
-  period, appointments, asOf: "2027-04-01T12:00:00Z", ...options,
+  period, appointments, asOf: "2027-04-01T12:00:00Z",
+  verification: new Map(appointments.map(a => [a.id, completed(a)])), ...options,
 });
 
 test("cycles start at Arizona midnight on the 15th and can transition to another monthly day", () => {
@@ -36,10 +39,50 @@ test("source, final status, creation time, per-booking fee and AZ cutoff determi
     ...["confirming", "failed", "action_needed", "rescheduled"].map(status => ({ ...a, id: status, status })),
     { ...a, id: "office", source: "phone_dispatch" }];
   const issued = statement(first, records);
-  assert.deepEqual(issued.lines.map(x => [x.appointmentId, x.type, x.commissionCents]), [["A","booking",0],["C","cancelled",0],["B","booking",900]]);
+  assert.deepEqual(issued.lines.map(x => [x.appointmentId, x.type, x.commissionCents]),
+    [["A","booking",0],["action_needed","pending",0],["C","cancelled",0],["B","booking",900]]);
   assert.deepEqual(issued.totals, { bookingCount: 2, cancelledCount: 1, creditCount: 0, bookedRevenueCents: 49998, creditedRevenueCents: 0,
     netRevenueCents: 49998, commissionCents: 900, creditCents: 0, amountDueCents: 900 });
-  assert.deepEqual(statement(first, records, { asOf: "2026-11-16T00:00:00Z" }).lines.map(l => l.appointmentId), ["A"]);
+  assert.deepEqual(statement(first, records, { asOf: "2026-11-16T00:00:00Z" }).lines.map(l => l.appointmentId), ["A","action_needed"]);
+});
+
+test("each Jobber job bills once even with duplicate rows and prior before-upgrade invoices", () => {
+  const a = appointment("A", "2026-11-16T10:00:00Z");
+  const duplicate = { ...a, id: "B" };
+  const original = statement(first, [duplicate, a]);
+  assert.deepEqual(original.lines.map(l => [l.appointmentId, l.verificationStatus, l.commissionCents]),
+    [["A", "completed", 1200], ["B", "duplicate", 0]]);
+  assert.equal(original.totals.netRevenueCents, 24999);
+  const later = { ...duplicate, id:"C", createdAt:"2026-12-20T10:00:00Z" };
+  for (const closed of [original, { ...original, lines: [{ ...original.lines[0], jobberJobId: undefined }] }]) {
+    const next = statement(second, [later], { closedStatements: [closed] });
+    assert.equal(next.totals.amountDueCents, 0);
+    assert.equal(next.lines[0].verificationStatus, "duplicate");
+  }
+});
+
+test("local completion and an invoice cannot substitute for verified completion, and the cutoff applies to completion time", () => {
+  const a = appointment("A", "2026-11-20T20:00:00Z", { status:"completed" });
+  const midnight = "2026-12-15T07:00:00Z";
+  const none = buildBillingStatement({ period:first, appointments:[a], asOf:midnight });
+  assert.equal(none.totals.amountDueCents, 0);
+  assert.equal(none.lines[0].verificationStatus, "unverified");
+  for (const status of ["upcoming", "in_progress", "incomplete", "unscheduled", "unverified", "completed"]) {
+    const verification = new Map([[a.id, { status, invoiceNumber:"4521", revenueCents:21651, completedAt:midnight }]]);
+    const past = statement(first, [a], { verification });
+    assert.equal(past.lines[0].type, "pending");
+    assert.equal(past.totals.amountDueCents, 0);
+    assert.equal(past.totals.cancelledCount, 0);
+    assert.equal(past.totals.netRevenueCents, 0);
+    const next = statement(second, [a], { closedStatements:[past], verification });
+    assert.equal(next.totals.bookingCount, status === "completed" ? 1 : 0);
+    assert.equal(next.totals.bookedRevenueCents, status === "completed" ? 21651 : 0);
+  }
+  const cancelled = { ...a, status:"cancelled", cancelledAt:midnight };
+  const next = statement(second, [cancelled], { closedStatements:[none] });
+  assert.equal(next.totals.cancelledCount, 1);
+  assert.equal(next.totals.creditCount, 0);
+  assert.equal(next.totals.amountDueCents, 0);
 });
 
 test("closed invoices are immutable and a late cancellation credits the charged amount exactly once", () => {
@@ -75,7 +118,7 @@ test("a delayed close charges the job as it stood on the 14th and credits the la
   const unresolved = { ...a, id: "B", statusBeforeCancellation: "action_needed" };
   const billed = statement(first, [a, unresolved], { asOf: "2026-12-17T12:00:00Z" });
   assert.equal(billed.asOf, "2026-12-15T06:59:59.999Z");
-  assert.deepEqual(billed.lines.map(l => [l.appointmentId, l.type, l.cancelledAt]), [["A", "booking", null]]);
+  assert.deepEqual(billed.lines.map(l => [l.appointmentId, l.type, l.cancelledAt]), [["A", "booking", null], ["B", "pending", null]]);
   const credit = statement(second, [a, unresolved], { closedStatements: [billed] });
   assert.equal(credit.totals.creditCount, 1);
   assert.equal(credit.totals.amountDueCents, -1200);
@@ -92,16 +135,16 @@ test("a Jobber confirmation at Arizona midnight is first chargeable in the new c
   setBookingStatus(a, "completed", "2026-12-15T17:00:00Z");
   assert.equal(a.billingStatusChanges.length, 1);
   const closed = statement(first, [a]);
-  assert.deepEqual(closed.lines, []);
+  assert.deepEqual(closed.lines.map(l => [l.type,l.commissionCents]), [["pending",0]]);
   const current = statement(second, [a], { closedStatements:[closed] });
   assert.deepEqual(current.lines.map(l => [l.type,l.commissionCents]), [["booking",1200]]);
   // A later Jobber cancellation keeps its effective time even if the callback was delayed too.
   const jobberCancelled = { ...a, status:"cancelled", statusBeforeCancellation:"confirmed", cancelledAt:"2026-12-16T16:00:00Z" };
-  assert.deepEqual(statement(first, [jobberCancelled]).lines, []);
+  assert.deepEqual(statement(first, [jobberCancelled]).lines.map(l => [l.type,l.commissionCents]), [["pending",0]]);
   assert.equal(statement(second, [jobberCancelled], { closedStatements:[closed] }).lines[0].type, "cancelled");
 });
 
-test("the office resolution endpoint dates a previously uncertain ChatDaddy booking for the correct invoice", async t => {
+test("the office resolution endpoint cannot turn a scheduled visit into a billable completion", async t => {
   const h = await harness(t);
   h.advance(Date.parse("2026-12-15T06:58:00Z") - h.now());
   h.jobber.failNext = "timeout";
@@ -118,15 +161,17 @@ test("the office resolution endpoint dates a previously uncertain ChatDaddy book
     method:"POST", cookie, body:{outcome:"in_jobber", jobNumber:998},
   });
   assert.equal(resolved.status, 200, JSON.stringify(resolved.data));
-  const ledger = createBillingLedger({store:h.store,clock:h.now});
+  const ledger = createBillingLedger({store:h.store,jobber:h.jobber,clock:h.now});
   const report = await ledger.report();
   assert.equal(report.closed[0].period, first);
   assert.equal(report.closed[0].totals.bookingCount, 0);
-  assert.deepEqual(report.open.lines.map(l => [l.appointmentId,l.type,l.commissionCents]), [[a.id,"booking",1200]]);
+  const closed = await ledger.report({ period:first });
+  assert.deepEqual(closed.lines.map(l => [l.appointmentId,l.type,l.commissionCents]), [[a.id,"pending",0]]);
+  assert.equal(report.open.totals.amountDueCents, 0);
 });
 
 test("an office cancellation and reinstatement stay in their effective cycles when multiple closes were missed", () => {
-  const a = appointment("A", "2026-11-20T20:00:00Z", { jobber:null, bookedCommissionCents:825 });
+  const a = appointment("A", "2026-11-20T20:00:00Z", { bookedCommissionCents:825 });
   setBookingStatus(a, "cancelled", "2026-12-20T17:00:00Z");
   setBookingStatus(a, "confirmed", "2027-01-15T07:00:00Z");
   assert.equal(a.cancelledAt, undefined);
@@ -139,7 +184,7 @@ test("an office cancellation and reinstatement stay in their effective cycles wh
 
 test("reactivating a previously stored cancellation preserves its known timestamp and leaves an unknown timestamp blank", () => {
   const old = appointment("A", "2026-11-20T20:00:00Z", { status:"cancelled", cancelledAt:"2026-12-16T09:00:00Z" });
-  const unknown = { ...old, id:"B", cancelledAt:undefined };
+  const unknown = appointment("B", old.createdAt, { status:"cancelled", cancelledAt:undefined });
   for (const a of [old,unknown]) setBookingStatus(a, "confirmed", "2027-01-17T19:00:00Z");
   const original = statement(first, [old,unknown]);
   assert.deepEqual(original.lines.map(l => [l.appointmentId,l.type,l.cancelledAt]), [["A","booking",null],["B","cancelled",null]]);

@@ -789,7 +789,7 @@ function BookingReportTest() {
     : result.status === 'rejected' ? `SendGrid rejected the email to ${result.to}. Check the sender verification in SendGrid.`
     : `SendGrid didn't confirm the email to ${result.to}. Check SendGrid's activity feed before trying again.`;
   return (
-    <Section icon={<Mail size={18} />} title="Booking report email" description="Every confirmed ChatDaddy booking emails the operator the customer, the job, and running counts, revenue and commission. Send a test to check it arrives.">
+    <Section icon={<Mail size={18} />} title="Booking report email" description="Every confirmed ChatDaddy booking emails the operator the customer, the job, and running counts, booked value and estimated commission. Only verified completions count toward billing. Send a test to check it arrives.">
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" className={secondaryButton} disabled={busy} onClick={() => void send()}>{busy ? 'Sending…' : 'Send test report'}</button>
         {message && <p role="status" className={`text-sm font-semibold ${result?.status === 'accepted' ? 'text-emerald-700' : 'text-amber-800'}`}>{message}</p>}

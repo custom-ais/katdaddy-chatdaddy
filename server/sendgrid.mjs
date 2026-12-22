@@ -1,7 +1,7 @@
 // Server-only ordinary appointment email. Twilio Verify's OTP template is separate.
 // Provider selection and current tenant switches belong to app/runtime.
 import { reportProviderUsage } from './provider-usage.mjs';
-const mailbox = value => typeof value === 'string' && value.length <= 254 && /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?\.[a-zA-Z]{2,}$/.test(value);
+export const mailbox = value => typeof value === 'string' && value.length <= 254 && /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?\.[a-zA-Z]{2,}$/.test(value);
 const failure = (code, message, uncertain = false) => Object.assign(new Error(message), { code, uncertain });
 
 export function createSendGrid({ env = process.env, fetchImpl = fetch, recordUsage } = {}) {
@@ -11,7 +11,7 @@ export function createSendGrid({ env = process.env, fetchImpl = fetch, recordUsa
   // This flag is operator attestation, not proof obtained from SendGrid.
   const configured = Boolean(key && !/[\r\n]/.test(key) && mailbox(from) && name.length <= 200 && !/[\x00-\x1f\x7f]/.test(name) && env.SENDGRID_SENDER_VERIFIED === 'true');
 
-  async function sendEmail(to, { subject, html, text } = {}) {
+  async function sendEmail(to, { subject, html, text, reportCsv } = {}) {
     if (!configured) throw failure('SENDGRID_NOT_CONFIGURED', 'A verified email sender is not configured.');
     const content = [];
     if (typeof text === 'string' && text.trim()) content.push({ type: 'text/plain', value: text });
@@ -19,12 +19,21 @@ export function createSendGrid({ env = process.env, fetchImpl = fetch, recordUsa
     if (!mailbox(to) || typeof subject !== 'string' || !subject.trim() || subject.length > 998 || /[\x00-\x1f\x7f]/.test(subject) || !content.length || content.some(c => c.value.length > 200_000) || (html != null && typeof html !== 'string') || (text != null && typeof text !== 'string')) {
       throw failure('INVALID_EMAIL', 'A valid recipient, subject and email body are required.');
     }
+    let attachments;
+    if (reportCsv !== undefined) {
+      if (!/^ChatDaddy-\d{4}-\d\d-\d\d-to-\d{4}-\d\d-\d\d\.csv$/.test(reportCsv?.filename) ||
+          typeof reportCsv.content !== 'string' || !reportCsv.content || Buffer.byteLength(reportCsv.content) > 5_000_000) {
+        throw failure('INVALID_EMAIL', 'Invalid report attachment.');
+      }
+      attachments = [{ filename: reportCsv.filename, type: 'text/csv', disposition: 'attachment',
+        content: Buffer.from(reportCsv.content, 'utf8').toString('base64') }];
+    }
     let response;
     try {
       response = await fetchImpl('https://api.sendgrid.com/v3/mail/send', {
         method: 'POST', redirect: 'error',
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ personalizations: [{ to: [{ email: to }] }], from: { email: from, ...(name ? { name } : {}) }, subject, content }),
+        body: JSON.stringify({ personalizations: [{ to: [{ email: to }] }], from: { email: from, ...(name ? { name } : {}) }, subject, content, attachments }),
         signal: AbortSignal.timeout(10_000),
       });
     } catch {

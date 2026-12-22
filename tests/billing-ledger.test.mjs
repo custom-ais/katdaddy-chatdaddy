@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBillingLedger } from '../server/billing-ledger.mjs';
-import { billingStatementCsv } from '../server/billing-statement.mjs';
+import { billingStatementCsv, setBookingStatus } from '../server/billing-statement.mjs';
 import { createPgliteDb } from '../server/db.mjs';
 import { createStore } from '../server/store.mjs';
 import { restDb } from './helpers.mjs';
@@ -13,12 +13,26 @@ async function fixture(t, date, rest = false) {
   let now = Date.parse(date);
   const clock = () => now;
   const store = createStore(db, { clock });
-  const ledger = createBillingLedger({ store, commissionCents: 1200, clock });
-  return { db, store, ledger, clock, move: value => { now = Date.parse(value); } };
+  const jobber = {
+    connectedAccount: async () => ({ id: 'A' }),
+    readReportJobs: async ids => new Map(ids.map(id => [id, verifiedJob(id)])),
+  };
+  const ledger = createBillingLedger({ store, jobber, commissionCents: 1200, clock });
+  return { db, store, jobber, ledger, clock, move: value => { now = Date.parse(value); } };
+}
+function verifiedJob(id, completedAt = '2026-12-02T16:00:00Z') {
+  const connection = nodes => ({ nodes, pageInfo: { hasNextPage: false } });
+  return { accountId:'A', job: {
+    id, jobNumber:7802, jobStatus:'ARCHIVED', completedAt, visitGenerationInProgress:false, visitReschedulingInProgress:false,
+    visits:connection([{ id:'V' + id, isComplete:true, visitStatus:'COMPLETED', completedAt }]),
+    invoices:connection([{ id:'I', invoiceNumber:'4521', invoiceStatus:'PAID', issuedDate:'2026-12-02',
+      amounts:{ total:216.51 }, jobs:connection([{ id }]) }]),
+  } };
 }
 const appointment = (id, createdAt) => ({
   id, createdAt, source: 'ai_bot', status: 'confirmed', customerName: 'Synthetic booking', price: 200, package: 'Cleaning',
-  technicianId: 'tech-fixture', scheduledAt: '2027-03-01T17:00:00Z', durationMins: 45,
+  technicianId: 'tech-fixture', scheduledAt: '2026-12-02T15:00:00Z', durationMins: 45,
+  jobber: { accountId:'A', jobId:'J' + id, visitId:'VJ' + id, jobNumber:7802 },
 });
 
 test('the first read on the 15th closes the previous cycle, even before scheduled maintenance', async t => {
@@ -28,6 +42,11 @@ test('the first read on the 15th closes the previous cycle, even before schedule
   const seen = await f.ledger.report();
   assert.equal(seen.closed[0].startDate, '2026-11-15');
   assert.equal(seen.closed[0].totals.amountDueCents, 1200);
+  assert.equal(seen.closed[0].totals.netRevenueCents, 21651);
+  const item = (await f.ledger.report({ period:'2026-11-15' })).lines[0];
+  assert.deepEqual([item.verificationStatus,item.invoiceNumber,item.invoicedOn], ['completed','4521','2026-12-02']);
+  const csv = billingStatementCsv(await f.ledger.report({ period:'2026-11-15' }));
+  assert.match(csv, /"4521","2026-12-02",216\.51,12\.00/);
   assert.equal(seen.open.startDate, '2026-12-15');
   assert.equal((await f.ledger.report()).closed.length, 1);
   await f.store.kvDel('billing:cycle');
@@ -50,7 +69,6 @@ test('atomic rollover survives a lost response, stays immutable and credits on t
   assert.equal(settings.open.totals.bookingCount, 1);
   f.move('2026-12-17T12:00:00Z');
   const cancelled = { ...a, status:'cancelled', cancelledAt:'2026-12-16T16:00:00Z', statusBeforeCancellation:'confirmed' };
-  await f.store.updateAppointment(cancelled);
   let lost = false;
   const originalQuery = f.db.query;
   f.db.query = async (sql, params) => {
@@ -63,6 +81,7 @@ test('atomic rollover survives a lost response, stays immutable and credits on t
   };
   await assert.rejects(f.ledger.report(), /after commit/);
   assert.equal(lost, true);
+  await f.store.updateAppointment(cancelled);
   const [first, concurrent] = await Promise.all([f.ledger.report(), f.ledger.report()]);
   assert.deepEqual(first, concurrent);
   assert.deepEqual(first.closed.map(s => [s.period,s.totals.amountDueCents]), [['2026-11-15',1200]]);
@@ -78,6 +97,64 @@ test('atomic rollover survives a lost response, stays immutable and credits on t
   ]);
   assert.equal(caughtUp.open.startDate, '2027-02-20');
   assert.equal(billingStatementCsv(await f.ledger.report({period:'2026-11-15'})), frozenCsv);
+});
+
+test('an outage closes at zero, then the original fee is charged once without re-billing or crossing accounts', async t => {
+  const f = await fixture(t, '2026-12-15T15:00:00Z');
+  const a = { ...appointment('DVS-A','2026-12-01T12:00:00Z'), status:'completed', bookedCommissionCents:845 };
+  await f.store.insertAppointment(a);
+  await f.store.insertAppointment({ ...a, id:'OTHER', jobber:{ ...a.jobber, accountId:'B', jobId:'J-OTHER' } });
+  f.jobber.readReportJobs = async () => { throw new Error('offline'); };
+  const outage = await f.ledger.report();
+  assert.equal(outage.closed[0].totals.amountDueCents, 0);
+  const frozen = await f.ledger.report({ period:'2026-11-15' });
+  assert.deepEqual(frozen.lines.map(l => [l.appointmentId,l.verificationStatus]), [[a.id,'unverified']]);
+  await f.store.kvSet('jobber:account', { id:'A' });
+  f.jobber.connectedAccount = async () => { throw new Error('disconnected'); };
+  assert.equal((await f.ledger.report()).open.jobberAccountId,'A');
+  assert.equal((await f.ledger.report()).open.totals.amountDueCents,0);
+  f.jobber.connectedAccount = async () => ({ id:'A' });
+  f.jobber.readReportJobs = async ids => {
+    assert.deepEqual(ids, [a.jobber.jobId]);
+    return new Map([[ids[0], verifiedJob(ids[0])]]);
+  };
+  const recovered = await f.ledger.report();
+  assert.equal(recovered.open.totals.amountDueCents, 845);
+  assert.equal(recovered.open.totals.netRevenueCents, 21651);
+  f.move('2027-01-15T08:00:00Z');
+  const next = await f.ledger.report();
+  assert.equal(next.closed[0].totals.amountDueCents, 845);
+  assert.equal(next.open.totals.amountDueCents, 0);
+  assert.deepEqual(await f.ledger.report({ period:'2026-11-15' }), frozen);
+  f.jobber.connectedAccount = async () => ({ id:'B' });
+  await assert.rejects(f.ledger.report({ period:'2026-11-15' }), {status:404});
+});
+
+test('a link changed during verification cannot reuse the previous job’s completion', async t => {
+  const f = await fixture(t, '2026-12-08T20:00:00Z');
+  const a = appointment('DVS-A','2026-12-01T12:00:00Z');
+  await f.store.insertAppointment(a);
+  f.jobber.readReportJobs = async ids => {
+    await f.store.updateAppointment({ ...a, jobber:{ ...a.jobber, visitId:'replacement' } });
+    return new Map([[ids[0], verifiedJob(ids[0])]]);
+  };
+  const report = await f.ledger.report();
+  assert.equal(report.open.totals.amountDueCents, 0);
+  assert.equal(report.open.lines[0].verificationStatus, 'unverified');
+});
+
+test('missed closes replay a cancellation and verified reinstatement, even with an existing charge', async t => {
+  const f = await fixture(t, '2026-12-15T07:01:00Z');
+  const a = appointment('DVS-A','2026-12-01T12:00:00Z');
+  await f.store.insertAppointment(a);
+  assert.equal((await f.ledger.report()).closed[0].totals.amountDueCents, 1200);
+  setBookingStatus(a, 'cancelled', '2026-12-18T20:10:00Z');
+  setBookingStatus(a, 'confirmed', '2027-01-20T19:00:00Z');
+  await f.store.updateAppointment(a);
+  f.move('2027-02-16T07:30:00Z');
+  const result = await f.ledger.report();
+  assert.deepEqual(result.closed.map(s => s.totals.amountDueCents), [1200,-1200,1200]);
+  assert.equal(result.open.totals.amountDueCents, 0);
 });
 
 test('a stale worker cannot close or rewind a billing cycle after another changes its settings', async t => {

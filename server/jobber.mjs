@@ -184,7 +184,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
   // ---- GraphQL --------------------------------------------------------------------
   // A mutation whose result we never saw may still have happened in Jobber. Those errors
   // are marked `uncertain` so the booking is held for the office instead of retried blind.
-  async function gql(query, variables = {}) {
+  async function gql(query, variables = {}, { signal, partialRead } = {}) {
     const mutation = /^\s*mutation\b/.test(query);
     const unsure = (error) => {
       if (mutation) error.uncertain = true;
@@ -192,6 +192,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
     };
     let token = await accessToken();
     for (let attempt = 1; attempt <= 4; attempt++) {
+      signal?.throwIfAborted();
       let response;
       try {
         response = await fetchImpl(GRAPHQL_URL, {
@@ -202,7 +203,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
             "X-JOBBER-GRAPHQL-VERSION": cfg.version,
           },
           body: JSON.stringify({ query, variables }),
-          signal: AbortSignal.timeout(20_000),
+          signal: signal || AbortSignal.timeout(20_000),
         });
       } catch (error) {
         throw unsure(new Error(`Jobber request failed: ${error.message}`));
@@ -234,7 +235,10 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
         const error = new Error(`Jobber HTTP ${response.status}`);
         throw response.status >= 500 ? unsure(error) : error;
       }
-      if (json.errors?.length) throw unsure(new Error(`Jobber: ${json.errors[0].message}`));
+      if (json.errors?.length) {
+        if (!mutation && partialRead) return partialRead(json.data, json.errors);
+        throw unsure(new Error(`Jobber: ${json.errors[0].message}`));
+      }
       if (mutation && (!json.data || typeof json.data !== "object")) throw unsure(new Error("Jobber mutation returned no readable data; office review is required."));
       return json.data;
     }
@@ -590,6 +594,71 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
     return { id: data.account.id, name: data.account.name, verified: true, checkedAt: Date.now() };
   }
 
+  // Read exact encoded IDs, never customer names or account-local job numbers.
+  // Keep connections small and include pageInfo so incomplete evidence is detectable.
+  async function readReportJobs(jobIds, { signal = AbortSignal.timeout(15_000), expanded = false } = {}) {
+    const result = new Map();
+    if (!jobIds.length) return result;
+    const variables = Object.fromEntries(jobIds.map((id, i) => [`id${i}`, id]));
+    const params = jobIds.map((_, i) => `$id${i}: EncodedId!`).join(", ");
+    const jobs = jobIds.map((_, i) => `j${i}: job(id: $id${i}) { ...ReportJob }`).join("\n");
+    const invoices = `invoices(first: ${expanded ? 25 : 5}) {
+      pageInfo { hasNextPage }
+      nodes { id invoiceNumber invoiceStatus issuedDate amounts { total }
+        jobs(first: 1) { nodes { id } pageInfo { hasNextPage } }
+      }
+    }`;
+    // A missing job must not invalidate its neighbours. Discard each errored
+    // alias, or the entire answer for an error that cannot be isolated.
+    const partialRead = (data, errors) => {
+      if (!data || errors.some(e => !/^j\d+$/.test(e?.path?.[0]))) return null;
+      for (const error of errors) delete data[error.path[0]];
+      return data;
+    };
+    const read = fields => gql(`query BobReportJobs(${params}) {
+      account { id }
+      ${jobs}
+    }
+    fragment ReportJob on Job {
+      id jobNumber jobStatus completedAt
+      visits(first: ${expanded ? 100 : 5}) {
+        nodes { id isComplete completedAt visitStatus startAt endAt }
+        pageInfo { hasNextPage }
+      }
+      ${fields}
+    }`, variables, { signal, partialRead });
+    const collect = payload => {
+      if (!payload?.account?.id) return;
+      jobIds.forEach((id, i) => {
+        const job = payload[`j${i}`];
+        if (job !== undefined && !result.has(id)) result.set(id, { accountId: payload.account.id, job });
+      });
+    };
+    try { collect(await read(invoices)); }
+    catch (error) {
+      if (!/^Jobber HTTP (400|403|422)\b/.test(error?.message)) throw error;
+    }
+    // An account without permission to read invoices can still verify the
+    // schedule. Never substitute the quoted price for missing invoice data.
+    if (result.size < jobIds.length && !signal.aborted) {
+      try { collect(await read("")); } catch { /* Retain successful aliases only. */ }
+    }
+    // The common case is one visit and one invoice. Re-read larger jobs alone
+    // to stay within the GraphQL cost budget and avoid mixing two snapshots.
+    if (!expanded) {
+      for (const [id, record] of result) {
+        const { job } = record;
+        if (signal.aborted || !(job?.visits?.pageInfo?.hasNextPage || job?.invoices?.pageInfo?.hasNextPage)) continue;
+        try {
+          const larger = (await readReportJobs([id], { signal, expanded: true })).get(id);
+          if (larger?.accountId === record.accountId) result.set(id, larger);
+          else result.delete(id);
+        } catch { /* The verifier flags the original incomplete connection. */ }
+      }
+    }
+    return result;
+  }
+
   // Fresh, account-bound evidence for cancellation reconciliation. Even an
   // unscheduled or completed replacement visit means removal is ambiguous.
   async function readCancellationJob(jobId) {
@@ -844,6 +913,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
     verifyAssignment,
     verifyScheduledVisit,
     accountIdentity,
+    readReportJobs,
     readCancellationJob,
     readDeletionAudit,
     ensureCancellationSubscriptions: expectedOrigin => ensureJobberCancellationSubscriptions({ env, store, gql, connectedAccount, expectedOrigin }),

@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Download, RefreshCw } from 'lucide-react';
+import { Download, FileSpreadsheet, Receipt, RefreshCw } from 'lucide-react';
 import { api } from '../lib/api';
 import { useDashboard } from './DashboardContext';
 import { AppointmentDetailModal, canReviewJobberCancellation } from './AppointmentDetailModal';
 import { ErrorNote, Field, inputClass, secondaryButton } from './ui';
 
+const ClientReports = React.lazy(() => import('./ClientReports'));
 type Period = { period: string; startDate: string; endDateExclusive: string };
 type BillingLine = {
-  type: 'booking' | 'cancelled' | 'credit'; appointmentId: string; bookedAt: string; scheduledAt: string;
+  type: 'booking' | 'cancelled' | 'credit' | 'pending'; appointmentId: string; bookedAt: string; scheduledAt: string;
+  verificationStatus?: string; reason?: string; completedAt?: string; invoicedOn?: string; invoiceNumber?: string;
   customerName: string; service: string; jobberJobNumber?: string | number; cancelledAt?: string; originalPeriod?: string;
   revenueCents: number; commissionCents: number;
 };
@@ -33,7 +35,7 @@ function periodLabel(period: Period) {
   lastDay.setUTCDate(lastDay.getUTCDate() - 1);
   return dates.formatRange(start, lastDay);
 }
-const typeLabels = { booking: 'Booking', cancelled: 'Cancelled', credit: 'Cancellation credit' };
+const typeLabels = { booking: 'Booking', cancelled: 'Cancelled', credit: 'Cancellation credit', pending: 'Not billed' };
 const notices: Record<string, string> = {
   pending: 'Email pending', accepted: 'Email accepted by provider', rejected: 'Email rejected',
   failed_or_uncertain: 'Email delivery unconfirmed', skipped: 'Email skipped',
@@ -41,11 +43,12 @@ const notices: Record<string, string> = {
 
 export function BillingStatement({ statement }: { statement: Statement }) {
   const t = statement.totals;
+  const pending = statement.lines.filter(line => line.type === 'pending').length;
   const metrics = [
     [t.amountDueCents < 0 ? 'Credit balance' : 'Amount due', amount(Math.abs(t.amountDueCents)), `${amount(t.commissionCents)} in commission less ${amount(t.creditCents)} in credits`],
-    ['Billable bookings', String(t.bookingCount), `${t.cancelledCount} cancelled within this cycle`],
+    ['Billable bookings', String(t.bookingCount), `${t.cancelledCount} cancelled · ${pending} pending or excluded`],
     ['Cancellation credits', String(t.creditCount), `${amount(t.creditCents)} credited from earlier cycles`],
-    ['Net booking revenue', amount(t.netRevenueCents), `${amount(t.bookedRevenueCents)} booked less ${amount(t.creditedRevenueCents)} reversed`],
+    ['Net revenue', amount(t.netRevenueCents), `${amount(t.bookedRevenueCents)} less ${amount(t.creditedRevenueCents)} reversed`],
   ];
   return <>
     <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Billing cycle totals">
@@ -66,14 +69,16 @@ export function BillingStatement({ statement }: { statement: Statement }) {
               <p className="break-words text-xs text-slate-500">{line.appointmentId}{line.jobberJobNumber ? ` · Jobber #${line.jobberJobNumber}` : ''}</p>
             </div>
             <div className="text-xs text-slate-600">
-              <p className="font-bold text-slate-800">{typeLabels[line.type]}</p>
+              <p className="font-bold text-slate-800">{typeLabels[line.type]}{line.verificationStatus && ` · ${line.verificationStatus.replaceAll('_', ' ')}`}</p>
+              {line.reason && <p className="text-amber-900">{line.reason}</p>}
               {line.bookedAt && <p>Booked {dateText(line.bookedAt)}</p>}
-              {line.scheduledAt && <p>Visit {dateText(line.scheduledAt)}</p>}
+              {line.completedAt ? <p>Completed {dateText(line.completedAt)}</p> : line.scheduledAt && <p>Visit {dateText(line.scheduledAt)}</p>}
+              {line.invoiceNumber && <p className="wrap-anywhere">Invoice #{line.invoiceNumber}{line.invoicedOn && ` · ${dates.format(new Date(line.invoicedOn + 'T00:00:00Z'))}`}</p>}
               {line.cancelledAt && <p>Cancelled {dateText(line.cancelledAt)}</p>}
               {line.type === 'credit' && line.originalPeriod && <p>Original cycle began {dates.format(new Date(line.originalPeriod + 'T00:00:00Z'))}</p>}
             </div>
             <dl className="grid grid-cols-[1fr_auto] gap-x-2 text-xs text-slate-600">
-              <dt>Booking revenue</dt><dd className="text-right tabular-nums">{amount(line.revenueCents)}</dd>
+              <dt>Revenue</dt><dd className="text-right tabular-nums">{amount(line.revenueCents)}</dd>
               <dt>Commission</dt><dd className="text-right font-bold tabular-nums text-slate-900">{amount(line.commissionCents)}</dd>
             </dl>
           </li>)}</ul>}
@@ -82,6 +87,30 @@ export function BillingStatement({ statement }: { statement: Statement }) {
 }
 
 export function BillingPage() {
+  const [reports, setReports] = useState(() => new URLSearchParams(location.search).get('view') === 'reports');
+  function selectView(showReports: boolean) {
+    const url = new URL(location.href);
+    if (showReports) url.searchParams.set('view', 'reports');
+    else url.searchParams.delete('view');
+    history.replaceState(history.state, '', url);
+    setReports(showReports);
+  }
+  const button = (active: boolean) => `inline-flex items-center justify-center gap-2 rounded-xl px-2 py-2.5 text-sm font-extrabold sm:px-3 ${active ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`;
+  return <section className="space-y-5">
+    <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
+      <div><h1 className="text-2xl font-black tracking-tight text-slate-900 sm:text-3xl">Billing</h1>
+        <p className="mt-1 text-sm text-slate-600">Only Jobber-verified completions count. Dates use Arizona time.</p>
+      </div>
+      <div role="group" aria-label="Billing view" className="grid w-full grid-cols-2 rounded-2xl border border-slate-200 bg-white p-1 sm:w-auto">
+        <button type="button" aria-pressed={!reports} className={button(!reports)} onClick={() => selectView(false)}><Receipt size={16} />Statements</button>
+        <button type="button" aria-pressed={reports} className={button(reports)} onClick={() => selectView(true)}><FileSpreadsheet size={16} />Client reports</button>
+      </div>
+    </div>
+    {reports ? <React.Suspense fallback={<p role="status">Loading reports…</p>}><ClientReports /></React.Suspense> : <Statements />}
+  </section>;
+}
+
+function Statements() {
   const { data } = useDashboard();
   const cancelledBookingIds = JSON.stringify(data.appointments
     .filter(a => a.status === 'cancelled' && a.source === 'ai_bot' && a.jobber?.jobId)
@@ -137,9 +166,7 @@ export function BillingPage() {
   const selected = reviewId ? data.appointments.find(a => a.id === reviewId) : null;
   return <section className="space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><h1 className="text-2xl font-black tracking-tight text-slate-900 sm:text-3xl">Billing</h1>
-        <p className="mt-1 text-sm text-slate-600">ChatDaddy booking commissions and cancellation credits. All dates follow Arizona time.</p>
-      </div>
+      <p className="text-sm text-slate-600">ChatDaddy commissions and cancellation credits. Closed statements keep their original charges.</p>
       <button type="button" className={secondaryButton} onClick={() => setRevision(r => r + 1)}><RefreshCw size={15} />Refresh billing</button>
     </div>
     {error ? <ErrorNote>{error}</ErrorNote> : !billing ? <p role="status">Loading billing…</p> : <>

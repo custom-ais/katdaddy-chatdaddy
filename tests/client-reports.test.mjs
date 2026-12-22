@@ -1,0 +1,248 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createAdminAuth } from '../server/admin-auth.mjs';
+import { harness } from './helpers.mjs';
+import { createSendGrid } from '../server/sendgrid.mjs';
+
+const path = '/api/admin/billing/reports';
+const cronPath = '/api/maintenance/reports';
+const accountId = 'ACCOUNT-A';
+const page = nodes => ({ nodes, pageInfo: { hasNextPage: false } });
+const range = { startDate: '2026-09-01', endDate: '2026-09-20' };
+const daily = '2026-09-22';
+const booked = (id, overrides = {}) => ({
+  id, source: 'ai_bot', createdAt: '2026-09-04T22:00:00Z', scheduledAt: '2026-09-14T14:00:00Z', durationMins: 60,
+  customerName: 'Sample ' + id, package: 'Test', technicianId: 'a', price: 999, status: 'confirmed',
+  phone: 'Private phone', email: 'private@example.test', notes: 'Secret notes',
+  jobber: { jobId: id, jobNumber: 8100, visitId: 'v' + id, accountId }, ...overrides,
+});
+function record(id, completedAt = '2026-09-14T15:16:00Z') {
+  return { accountId, job: {
+    id, jobNumber: 8100, jobStatus: completedAt ? 'archived' : 'upcoming', completedAt,
+    visitGenerationInProgress: false, visitReschedulingInProgress: false,
+    visits: page([{ id: 'v' + id, isComplete: !!completedAt, completedAt, visitStatus: completedAt ? 'completed' : 'upcoming',
+      startAt: completedAt || '2026-10-02T15:00:00Z' }]),
+    invoices: page(completedAt ? [{ id: 'invoice-' + id, invoiceNumber: 'A-222', invoiceStatus: 'paid',
+      issuedDate: '2026-09-16T05:15:00Z', amounts: { total: 258.19 }, jobs: page([{ id }]) }] : []),
+  } };
+}
+
+async function setup(t, { rest = false, env = {}, uncertain = false } = {}) {
+  const mail = [], records = new Map(), calls = [];
+  const h = await harness(t, { rest, env: { CRON_SECRET: 'test-cron', BOOKING_EMAIL_PROVIDER: 'sendgrid', ...env },
+    sendgrid: { configured: true, sendEmail: async (to, message) => {
+      mail.push({ to, ...message });
+      if (uncertain) throw Error('Simulated provider timeout');
+      return { status: 'accepted' };
+    } } });
+  h.jobber.accountIdentity = async () => h.jobber.account;
+  h.jobber.readReportJobs = async ids => {
+    calls.push(ids);
+    return new Map(ids.map(id => [id, records.get(id)]));
+  };
+  const legacy = await h.login();
+  const auth = createAdminAuth({ store: h.store, clock: h.now });
+  const password = 'Synthetic-report-test-only-2026', email = 'master@example.test';
+  const owner = await auth.prepareOwnerBootstrap({ email, name: 'Synthetic Owner' });
+  const post = (endpoint, body, cookie) => h.call(endpoint, { method: 'POST', body, cookie });
+  await post('/api/admin/owner-bootstrap/accept', { token: owner.token, password });
+  const login = async () => (await post('/api/admin/login', { email, password })).cookie;
+  let cookie = await login();
+  await auth.activateNamedMode({ ownerId: owner.user.id });
+  const get = (suffix = '') => h.call(path + suffix, { cookie });
+  const { data: { scope } } = await get();
+  assert.ok(scope);
+  const generate = body => post(path, { scope, ...body }, cookie);
+  const plan = body => h.call(path, { method: 'PATCH', body: { scope, ...body }, cookie });
+  const cron = () => h.call(cronPath, { headers: { Authorization: 'Bearer test-cron' } });
+  const move = async day => {
+    h.advance(Date.parse(day + 'T15:10:00Z') - h.now());
+    cookie = await login();
+    assert.ok(cookie);
+  };
+  return { ...h, scope, get, generate, plan, cron, move, records, calls, mail, legacy, cookie, post };
+}
+
+test('Master-only report includes every booked date, accounts for Arizona time and remains a repeatable snapshot', async t => {
+  const h = await setup(t, { rest: true });
+  assert.equal((await h.call(path)).status, 401);
+  assert.equal((await h.call(path, { cookie: h.legacy })).status, 401);
+  const email = 'staff@example.test', password = 'Synthetic-test-only-password-staff';
+  const invite = await h.post('/api/admin/users/invite', { name: 'Finance', email, permissions: ['appointments.view', 'finance.view', 'analytics.view'] }, h.cookie);
+  await h.post('/api/admin/invite/accept', { token: invite.data.token, password });
+  const staff = (await h.post('/api/admin/login', { email, password })).cookie;
+  assert.ok(staff);
+  for (const [method, url] of [['GET', path], ['GET', path + '/csv?id=anything'], ['PATCH', path], ['POST', path]]) {
+    assert.equal((await h.call(url, { method, cookie: staff, ...(method === 'GET' ? {} : { body: {} }) })).status, 403);
+  }
+  for (const a of [
+    booked('outside', { createdAt: '2026-09-01T06:59:59Z' }),
+    booked('A', { customerName: '=SUM(1,2)', createdAt: '2026-09-01T07:00:00Z', bookedCommissionCents: 850 }),
+    booked('B', { status: 'cancelled' }), booked('C', { createdAt: '2026-09-21T06:59:59Z' }),
+    booked('D', { status: 'completed' }), booked('E', { status: 'action_needed' }),
+    booked('F', { source: 'office' }), booked('G', { jobber: { accountId: 'OTHER' } }),
+  ]) await h.store.insertAppointment(a);
+  await h.store.insertAppointment(booked('tentative'), { status: 'confirming' });
+  h.records.set('A', record('A'));
+  h.records.set('B', record('B'));
+  h.records.set('C', record('C', null));
+  const run = await h.generate({ ...range, email: 'must-not-send@example.test' });
+  assert.equal(run.status, 201, JSON.stringify(run.data));
+  const r = run.data;
+  assert.equal(r.emailStatus, 'off');
+  assert.equal(h.mail.length, 0);
+  assert.deepEqual(r.rows.map(row => row.status), ['completed', 'cancelled', 'unverified', 'unverified', 'upcoming']);
+  assert.deepEqual(r.totals, { listed: 5, billableCount: 1, unverifiedCount: 2, revenueCents: 25819, commissionCents: 850 });
+  assert.equal(r.rows[0].invoicedOn, '2026-09-15');
+  assert.equal(r.rows[1].revenueCents, null);
+  assert.equal(r.rows[1].invoiceNumber, 'A-222');
+  assert.doesNotMatch(JSON.stringify(r), /Private phone|private@example|Secret notes|ACCOUNT-A|tentative/);
+  assert.ok(!h.calls.flat().includes('G'));
+  assert.equal(await h.store.kvGet('billing:cycle'), null);
+  h.records.clear();
+  const saved = (await h.get('?id=' + r.id)).data;
+  assert.deepEqual(saved, r);
+  const list = (await h.get()).data;
+  assert.equal(list.history[0].rows, undefined);
+  const csv = await h.get('/csv?id=' + r.id);
+  assert.match(csv.headers.get('content-type'), /text\/csv/);
+  assert.match(csv.data, /^"Name","Date Booked","Date Invoiced","Status","Job #","Invoice #","Revenue"\r\n/);
+  assert.ok(csv.data.includes(`"'=SUM(1,2)","09/01/2026","09/15/2026","Completed","8100","A-222",258.19`));
+  assert.doesNotMatch(csv.data, /999|Private phone|Secret notes/);
+  assert.equal((await h.generate(range)).data.totals.billableCount, 0);
+  h.jobber.account = { id: 'B', name: 'Other' };
+  assert.equal((await h.get('?id=' + r.id)).status, 404);
+  assert.equal((await h.get('/csv?id=' + r.id)).status, 404);
+  assert.deepEqual((await h.get()).data.history, []);
+  assert.equal((await h.generate(range)).status, 409);
+});
+
+test('a recurring month-end run survives February, carries unfinished work once and sends one account-bound CSV per run', async t => {
+  const h = await setup(t, { rest: true });
+  const email = 'review@example.test';
+  const a = booked('late', { customerName: '<Example>', createdAt: '2027-01-04T16:00:00Z' });
+  await h.store.insertAppointment(a);
+  const future = record('late', null);
+  future.job.visits.nodes[0].startAt = '2027-02-02T18:00:00Z';
+  h.records.set('late', future);
+  const setupRun = await h.plan({ mode: 'monthly', nextRun: '2027-01-31', email });
+  assert.equal(setupRun.status, 200);
+  assert.deepEqual(setupRun.data.schedule, { mode: 'monthly', nextRun: '2027-01-31', anchorDay: 31, startDate: '2026-12-31', endDate: '2027-01-30', email });
+  assert.equal((await h.call(cronPath)).status, 401);
+  assert.equal((await h.cron()).data.report, 'idle');
+  await h.move('2027-01-31');
+  const runs = await Promise.all([h.cron(), h.cron()]);
+  assert.ok(runs.some(r => r.data.report === 'accepted'), JSON.stringify(runs));
+  assert.equal(h.mail.length, 1);
+  assert.equal(h.mail[0].to, email);
+  assert.match(h.mail[0].html, /&lt;Example&gt;/);
+  assert.match(h.mail[0].reportCsv.content, /Upcoming/);
+  assert.doesNotMatch(JSON.stringify(h.mail), /Private phone|private@example|Secret notes/);
+  const feb = (await h.get()).data;
+  assert.equal(feb.history[0].totals.billableCount, 0);
+  assert.equal(feb.schedule.nextRun, '2027-02-28');
+  assert.equal(feb.schedule.startDate, '2027-01-31');
+  assert.equal(feb.schedule.endDate, '2027-02-27');
+  assert.equal((await h.plan({ mode: 'monthly', nextRun: '2027-02-28', email })).data.schedule.anchorDay, 31);
+  const late = record('late', '2027-02-02T19:00:00Z');
+  late.job.invoices.nodes[0].issuedDate = '2027-02-02T23:00:00Z';
+  h.records.set('late', late);
+  await h.move('2027-02-28');
+  assert.equal((await h.cron()).data.report, 'accepted');
+  assert.equal((await h.cron()).data.report, 'idle');
+  const mar = (await h.get()).data;
+  assert.equal(mar.history[0].totals.billableCount, 1);
+  assert.equal((await h.get('?id=' + mar.history[0].id)).data.rows[0].carriedOver, true);
+  assert.equal(mar.schedule.nextRun, '2027-03-31');
+  assert.equal(mar.schedule.startDate, '2027-02-28');
+  await h.move('2027-03-31');
+  assert.equal((await h.cron()).data.report, 'accepted');
+  assert.equal((await h.get()).data.history[0].totals.listed, 0);
+  assert.equal(h.mail.length, 3);
+  assert.equal((await h.plan({ mode: 'off' })).data.schedule, null);
+  await h.move('2027-04-30');
+  assert.equal((await h.cron()).data.report, 'idle');
+});
+
+test('validates ranges and recipients, holds incomplete verification, and automatically retires a one-time report', async t => {
+  const h = await setup(t);
+  const input = { mode: 'once', nextRun: daily, ...range, email: 'review@example.test' };
+  for (const patch of [{ nextRun: '2026-09-21' }, { nextRun: '2026-09-31' }, { endDate: daily }, { email: 'one@example.test, two@example.test' }, {mode:'weekly'}]) {
+    assert.equal((await h.plan({ ...input, ...patch })).status, 400);
+  }
+  for (const patch of [{ endDate: '2026-09-23' }, { startDate: '2026-09-21' }, { endDate: 'invalid' }]) {
+    assert.equal((await h.generate({ ...range, ...patch })).status, 400);
+  }
+  assert.equal((await h.plan(input)).status, 200);
+  await h.store.insertAppointment(booked('no-data', { status: 'completed' }));
+  h.jobber.readReportJobs = async () => { throw Error('Provider failure'); };
+  await h.move(daily);
+  assert.equal((await h.cron()).data.report, 'held');
+  assert.equal((await h.cron()).data.report, 'idle');
+  const { schedule, history } = (await h.get()).data;
+  assert.equal(schedule, null);
+  assert.equal(history[0].emailStatus, 'held');
+  assert.equal(history[0].totals.billableCount, 0);
+  assert.equal(h.mail.length, 0);
+});
+
+test('does not retry uncertain sends or send to a different account', async t => {
+  const h = await setup(t, { uncertain: true });
+  const plan = { mode: 'once', nextRun: daily, ...range, email: 'review@example.test' };
+  assert.equal((await h.plan(plan)).status, 200);
+  await h.move(daily);
+  h.jobber.accountIdentity = async () => ({ id: 'wrong-company' });
+  assert.equal((await h.cron()).status, 409);
+  assert.equal(h.mail.length, 0);
+  h.jobber.accountIdentity = async () => h.jobber.account;
+  assert.equal((await h.cron()).data.report, 'failed_or_uncertain');
+  assert.equal((await h.cron()).data.report, 'idle');
+  assert.equal(h.mail.length, 1);
+  assert.equal((await h.get()).data.history.length, 1);
+});
+
+test('report attachments use UTF-8 CSV, fixed filenames and no arbitrary files', async () => {
+  let sent;
+  const provider = createSendGrid({ env: { SENDGRID_API_KEY: 'test', SENDGRID_FROM_EMAIL: 'from@example.test', SENDGRID_SENDER_VERIFIED: 'true' },
+    fetchImpl: async (_, init) => { sent = JSON.parse(init.body); return new Response(null, { status: 202 }); } });
+  const msg = { subject: 'Report', text: 'Summary', reportCsv: { filename: 'ChatDaddy-2026-01-01-to-2026-01-31.csv', content: 'Sample,José' } };
+  await provider.sendEmail('sample@example.test', msg);
+  assert.equal(sent.attachments[0].type, 'text/csv');
+  assert.equal(Buffer.from(sent.attachments[0].content, 'base64').toString('utf8'), msg.reportCsv.content);
+  await assert.rejects(provider.sendEmail('sample@example.test', { ...msg, reportCsv: { filename: 'other.html', content: 'test' } }), { code: 'INVALID_EMAIL' });
+});
+
+test('racing cancellations prevent sending stale reports and a later retry saves a cancelled row', async t => {
+  const h = await setup(t);
+  const a = booked('racing');
+  await h.store.insertAppointment(a);
+  await h.plan({ mode: 'once', nextRun: daily, ...range, email: 'review@example.test' });
+  await h.move(daily);
+  const completed = new Map([[a.id, record(a.id)]]);
+  h.jobber.readReportJobs = async () => {
+    await h.store.updateAppointment({ ...a, status: 'cancelled' });
+    return completed;
+  };
+  assert.equal((await h.cron()).status, 409);
+  assert.equal(h.mail.length, 0);
+  assert.equal((await h.get()).data.history.length, 0);
+  h.jobber.readReportJobs = async () => completed;
+  assert.equal((await h.cron()).data.report, 'accepted');
+  assert.match(h.mail[0].reportCsv.content, /Cancelled/);
+  assert.equal((await h.get()).data.history[0].totals.billableCount, 0);
+});
+
+test('duplicate job links are listed but count only once and automation needs a configured worker', async t => {
+  const h = await setup(t, { env: { CRON_SECRET: undefined } });
+  const a = booked('same', { bookedCommissionCents: 725 });
+  await h.store.insertAppointment(a);
+  await h.store.insertAppointment({ ...a, id: 'duplicate', createdAt: '2026-09-04T22:00:01Z', bookedCommissionCents: 1800 });
+  h.records.set(a.id, record(a.id));
+  assert.equal((await h.plan({ mode: 'monthly', nextRun: daily })).status, 409);
+  assert.equal((await h.cron()).status, 401);
+  const { data } = await h.generate(range);
+  assert.deepEqual(data.rows.map(row => row.status), ['completed', 'unverified']);
+  assert.equal(data.totals.commissionCents, 725);
+  assert.equal(data.totals.revenueCents, 25819);
+  assert.equal(data.totals.billableCount, 1);
+});

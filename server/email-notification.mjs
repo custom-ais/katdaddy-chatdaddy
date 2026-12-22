@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-const KINDS = new Set(['appointment_confirmed', 'approval_pending', 'booking_report', 'booking_cancelled', 'after_hours_request', 'commercial_request']);
+const KINDS = new Set(['appointment_confirmed', 'approval_pending', 'booking_report', 'client_report', 'booking_cancelled', 'after_hours_request', 'commercial_request']);
 const normalizeRecipient = value => {
   const address = typeof value === 'string' ? value.trim().toLowerCase() : '';
   return address.length <= 254 && /^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(address) ? address : null;
@@ -8,7 +8,7 @@ const normalizeRecipient = value => {
 /** Durable at-most-once attempt, NOT guaranteed delivery. A permanent unique claim
  * precedes the provider call. Neither changed recipients nor ambiguous timeouts
  * allow automatic resend. Missing capability does not consume an attempt.
- * Caller supplies only a confirmed appointment or pending approval's stable ID.
+ * Caller supplies a stable ID for the notification, including a saved report run.
  */
 export async function deliverEmailOnce({ store, kind, id, to, enabled, configured, sendEmail, message = {}, clock = Date.now }) {
   if (!enabled || !configured || typeof sendEmail !== 'function') return { status: 'skipped', reason: 'disabled_or_not_configured' };

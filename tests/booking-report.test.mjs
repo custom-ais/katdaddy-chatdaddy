@@ -55,9 +55,9 @@ test("the report email has the counts, commission, revenue, job and customer", (
     assert.match(body, /19245 W Jackson St, Buckeye, AZ 85326/);
     assert.match(body, /Stacked Washer\/Dryer Setup/);
   }
-  assert.match(text, /This week \(from Nov 2\): booking #2 · revenue \$573 · commission \$24/);
-  assert.match(text, /November: booking #3 · revenue \$872 · commission \$36 \(3 × \$12\)/);
-  assert.match(text, /2026: booking #40 · revenue \$8,123 · commission \$480/);
+  assert.match(text, /This week \(from Nov 2\): booking #2 · booked value \$573 · estimated commission \$24/);
+  assert.match(text, /November: booking #3 · booked value \$872 · estimated commission \$36 \(3 × \$12\)/);
+  assert.match(text, /2026: booking #40 · booked value \$8,123 · estimated commission \$480/);
   assert.match(text, /Job value: \$224/);
   assert.match(html, /3 × \$12 = \$36/);
   assert.match(html, /Jane &lt;Doe&gt;/, "customer text is escaped in HTML");
@@ -82,8 +82,10 @@ test("every confirmed ChatDaddy booking emails bookings@custom-ais.com once, num
   assert.match(sent[0].subject, /^ChatDaddy booking #1 in /);
   assert.match(sent[1].subject, /^ChatDaddy booking #2 in .*Second Customer/);
   assert.match(sent[1].text, /commission \$24 \(2 × \$12\)/);
-  assert.match(sent[1].text, /Billing cycle beginning 2026-09-15 · 2 billable bookings .* net commission \$24/);
-  assert.match(sent[1].text, /revenue \$358/, "running revenue: two $179 cleanings");
+  assert.match(sent[1].text, /Only jobs verified complete in Jobber count toward billing/);
+  assert.doesNotMatch(sent[1].text, /billable bookings|net commission/);
+  assert.equal(await h.store.kvGet("billing:cycle"), null, "a new booking never closes or evaluates the billing ledger");
+  assert.match(sent[1].text, /booked value \$358/, "running revenue: two $179 cleanings");
   const kv = await h.store.kvGet(`email-notification:booking_report:${second.data.receipt.id}`);
   assert.equal(kv.status, "accepted");
 });
