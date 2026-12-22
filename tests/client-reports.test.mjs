@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAdminAuth } from '../server/admin-auth.mjs';
+import { buildClientReport, clientReportCsv, clientReportEmail } from '../server/client-report.mjs';
 import { harness } from './helpers.mjs';
 import { createSendGrid } from '../server/sendgrid.mjs';
 
@@ -26,6 +27,35 @@ function record(id, completedAt = '2026-09-14T15:16:00Z') {
       issuedDate: '2026-09-16T05:15:00Z', amounts: { total: 258.19 }, jobs: page([{ id }]) }] : []),
   } };
 }
+
+test('action_required stays in monthly carry without blocking delivery or contributing to billing', async () => {
+  const appointment = booked('open');
+  const entry = record(appointment.id, null);
+  entry.job.jobStatus = 'action_required';
+  entry.job.visits = page([]);
+  const options = {
+    appointments: [appointment], account: { id: accountId }, commissionCents: 1200,
+    jobber: { readReportJobs: async () => new Map([[appointment.id, entry]]) },
+    now: Date.parse('2026-10-21T18:00:00Z'), checkCurrent: async () => {},
+  };
+  const report = await buildClientReport({ ...options, ...range });
+  assert.deepEqual(report.totals, { listed: 1, billableCount: 0, revenueCents: 0, commissionCents: 0, unverifiedCount: 0 });
+  assert.equal(report.holdEmail, false);
+  assert.deepEqual(report.nextCarry, [appointment.id]);
+  assert.equal(report.rows[0].status, 'action_required');
+  assert.equal(report.rows[0].billable, false);
+  assert.equal(report.rows[0].revenueCents, null);
+  const output = { ...report, ...range, businessName: 'Sample' };
+  const email = clientReportEmail(output);
+  assert.match(clientReportCsv(output), /"Action required","8100","",\r\n/);
+  assert.equal(email.reportCsv.content, clientReportCsv(output));
+  assert.match(email.text, /Action required/);
+  assert.match(email.html, />Action required<\/td>/);
+  const next = await buildClientReport({ ...options, startDate: '2026-09-21', endDate: '2026-10-20', carry: report.nextCarry });
+  assert.equal(next.rows[0].carriedOver, true);
+  assert.deepEqual(next.nextCarry, [appointment.id]);
+  assert.deepEqual(next.totals, report.totals);
+});
 
 async function setup(t, { rest = false, env = {}, uncertain = false } = {}) {
   const mail = [], records = new Map(), calls = [];

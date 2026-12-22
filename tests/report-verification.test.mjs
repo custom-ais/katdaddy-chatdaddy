@@ -62,6 +62,38 @@ test("the actual visit determines scheduled, late, active and unscheduled jobs",
   }
 });
 
+test("action_required with no visits or invoices is a verified nonbillable Jobber status", async () => {
+  const empty = { jobStatus: "action_required", completedAt: null, visits: page(), invoices: page() };
+  for (const jobStatus of ["action_required", "ACTION_REQUIRED", "Action_Required"]) {
+    const row = await verify(provider({ ...empty, jobStatus }));
+    assert.equal(row.status, "action_required");
+    assert.equal(row.jobNumber, "7802");
+    assert.equal(row.completedAt, null);
+    assert.equal(row.invoiceNumber, null);
+    assert.equal(row.invoicedOn, null);
+    assert.equal(row.revenueCents, null);
+  }
+});
+
+test("action_required does not override conflicting, missing or partial Jobber evidence", async () => {
+  const empty = { jobStatus: "action_required", completedAt: null, visits: page(), invoices: page() };
+  const partial = { nodes: [], pageInfo: { hasNextPage: true } };
+  for (const overrides of [
+    { id: "OTHER" }, { jobNumber: 99 }, { jobStatus: "archived" },
+    { completedAt }, { completedAt: undefined }, { visitGenerationInProgress: true }, { visitReschedulingInProgress: true },
+    { visits: null }, { visits: partial }, { visits: page({ ...visit, id: "OTHER" }) },
+    { invoices: null }, { invoices: partial }, { invoices: page(invoice) }, { invoices: page({ invoiceStatus: "draft" }) },
+  ]) {
+    const row = await verify(provider({ ...empty, ...overrides }));
+    assert.equal(row.status, "unverified", JSON.stringify(overrides));
+    assert.equal(row.revenueCents, null);
+    assert.equal(row.completedAt, null);
+  }
+  assert.equal((await verify(provider(empty, "OTHER"))).status, "unverified");
+  assert.equal((await verify(provider(empty), { ...booking, status: "action_needed" })).status, "unverified");
+  assert.equal((await verify(provider(empty), { ...booking, status: "cancelled" })).status, "cancelled");
+});
+
 test("a replacement visit can establish upcoming work but cannot justify a charge", async () => {
   const replacement = { id: "REPLACEMENT", isComplete: false, visitStatus: "upcoming", startAt: "2026-12-15T18:00:00Z" };
   const next = await verify(provider({ jobStatus: "upcoming", completedAt: null, visits: page(replacement) }));

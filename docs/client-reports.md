@@ -24,6 +24,8 @@ Reports are saved even when email is off. If any booking cannot be matched to th
 
 A scheduled time, local status, closed job or invoice alone cannot establish completion. ChatDaddy checks the linked Jobber company, job and original visit. The job must be complete and all visits must have completion evidence. A replacement visit can show upcoming work. A missing link, conflicting status, incomplete visit list or unavailable Jobber response leaves the job unverified and unbilled.
 
+**Action required** means Jobber shows an open job with that status and no visits or invoices. This can happen when someone removes the schedule. ChatDaddy shows the job without billing it or assuming it was cancelled. Scheduled reports can include this verified status and the next monthly report checks the job again.
+
 Revenue is the issued invoice total for completed jobs, in USD. It can differ from the price quoted at booking. For split invoices, the report lists the invoice numbers, displays the latest issue date and sums eligible totals. Draft and voided invoices are excluded. A shared invoice or missing invoice access leaves revenue blank. A verified completion can still earn its fee while the invoice is pending.
 
 The report shows the status at generation time. **Billing → Statements** tracks actual charges by cycle, including the original booking fee and cancellation credits. An unfinished job rolls forward until its completion can be verified. A previously charged job cannot earn a second fee from a later report. Closed statements retain their original charges and CSV format. A later cancellation can credit a prior charge. See [cancellation sync](jobber-cancellation-sync.md).

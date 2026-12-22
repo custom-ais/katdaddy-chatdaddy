@@ -64,6 +64,12 @@ function verify(appointment, record, now) {
 
   const visits = job.visits.nodes;
   const jobClosed = closed.has(status(job.jobStatus));
+  // A removed schedule can leave the job open. Only report this known
+  // Jobber state when neither a visit nor an invoice remains to reconcile.
+  if (status(job.jobStatus) === "ACTION_REQUIRED" && job.completedAt === null &&
+      visits.length === 0 && completeList(job.invoices) && job.invoices.nodes.length === 0) {
+    return { ...detail, status: "action_required", reason: "No visits or invoices in Jobber." };
+  }
   // A reschedule can replace the original visit. A future visit on the same
   // job establishes upcoming work but cannot prove the original was completed.
   if (!jobClosed && job.completedAt == null && visits.some(v => v?.isComplete === false && validId(v.id) &&

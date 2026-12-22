@@ -28,7 +28,7 @@ const emailLabels = {
 };
 const statuses = {
   completed: 'Completed', upcoming: 'Upcoming', cancelled: 'Cancelled', in_progress: 'In progress',
-  unscheduled: 'Unscheduled', incomplete: 'Incomplete', unverified: 'Unverified',
+  unscheduled: 'Unscheduled', incomplete: 'Incomplete', action_required: 'Action required', unverified: 'Unverified',
 };
 const columns = [
   ['name', 'Name'], ['bookedOn', 'Date Booked'], ['invoicedOn', 'Date Invoiced'], ['status', 'Status'],
