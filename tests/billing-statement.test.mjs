@@ -85,6 +85,34 @@ test("local completion and an invoice cannot substitute for verified completion,
   assert.equal(next.totals.amountDueCents, 0);
 });
 
+test("earlier bookings qualify in the first cycle by verified Arizona completion and export the actual date", () => {
+  const before = appointment("before", "2026-10-10T12:00:00Z");
+  const inside = appointment("inside", "2026-11-01T12:00:00Z");
+  const next = appointment("next", "2026-11-10T12:00:00Z");
+  const verification = new Map([
+    [before.id, { ...completed(before), completedAt: "2026-11-15T06:59:59.999Z" }],
+    [inside.id, { ...completed(inside), completedAt: "2026-11-15T07:00:00Z" }],
+    [next.id, { ...completed(next), completedAt: "2026-12-15T07:00:00Z" }],
+  ]);
+  const issued = statement(first, [before, inside, next], { verification });
+  assert.deepEqual(issued.lines.map(l => l.appointmentId), [inside.id]);
+  assert.match(billingStatementCsv(issued), /"Date Completed"/);
+  assert.match(billingStatementCsv(issued), /"2026-11-15T07:00:00.000Z","2026-11-15"/);
+  const following = statement(second, [before, inside, next], { verification, closedStatements: [issued] });
+  assert.deepEqual(following.lines.map(l => l.appointmentId), [next.id]);
+});
+
+test("a visit scheduled beyond the cutoff rolls into the following statement once", () => {
+  const a = appointment("A", "2026-11-20T20:00:00Z");
+  const verification = new Map([[a.id, { ...completed(a), billableAt: "2026-12-15T07:00:00Z" }]]);
+  const past = statement(first, [a], { verification });
+  assert.equal(past.lines[0].verificationStatus, "upcoming");
+  assert.equal(past.totals.amountDueCents, 0);
+  const current = statement(second, [a], { verification, closedStatements: [past] });
+  assert.equal(current.totals.amountDueCents, 1200);
+  assert.equal(statement(third, [a], { verification, closedStatements: [past, current] }).totals.amountDueCents, 0);
+});
+
 test("closed invoices are immutable and a late cancellation credits the charged amount exactly once", () => {
   const a = appointment("A", "2026-11-20T20:00:00Z");
   const billed = statement(first, [a]);
