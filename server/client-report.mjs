@@ -6,7 +6,7 @@ import { verifyReportAppointments } from './report-verification.mjs';
 const headings = ['Name', 'Date Booked', 'Date Invoiced', 'Status', 'Job #', 'Invoice #', 'Revenue'];
 const labels = {
   completed: 'Completed', upcoming: 'Upcoming', cancelled: 'Cancelled', unverified: 'Unverified',
-  in_progress: 'In progress', unscheduled: 'Unscheduled', incomplete: 'Incomplete',
+  in_progress: 'In progress', unscheduled: 'Unscheduled', incomplete: 'Incomplete', action_required: 'Action required',
 };
 const date = key => key ? key.slice(5, 7) + '/' + key.slice(8) + '/' + key.slice(0, 4) : '';
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });

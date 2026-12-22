@@ -22,8 +22,11 @@ const report = {
 };
 const older = {
   ...report, id: 'saved', mode: 'monthly', startDate: '2026-10-15', endDate: '2026-11-14', generatedAt: '2026-11-15T15:10:00Z',
-  totals: { listed: 1, billableCount: 0, revenueCents: 0, commissionCents: 0, unverifiedCount: 0 },
-  rows: [{ name: 'Saved Example', bookedOn: '2026-11-05', status: 'cancelled' }],
+  totals: { listed: 2, billableCount: 0, revenueCents: 0, commissionCents: 0, unverifiedCount: 0 },
+  rows: [
+    { name: 'Saved Example', bookedOn: '2026-11-05', status: 'cancelled' },
+    { name: 'Open Example', bookedOn: '2026-11-06', status: 'action_required', reason: 'No visits or invoices in Jobber.' },
+  ],
 };
 
 async function stubDashboard(t, page) {
@@ -103,6 +106,11 @@ test('client reports support custom dates, scheduled delivery and saved CSVs on 
 
     await page.getByLabel('Saved reports').selectOption(older.id);
     await table.getByText('Saved Example').waitFor();
+    await page.getByLabel('Filter by status').selectOption({ label: 'Action required (1)' });
+    assert.equal(await table.locator('tbody tr:visible').count(), 1);
+    assert.equal(await table.getByText('Action required', { exact: true }).isVisible(), true);
+    assert.equal(await table.getByText('No visits or invoices in Jobber.').isVisible(), true);
+    await fits();
     const downloading = page.waitForEvent('download');
     await page.getByRole('link', { name: 'Download CSV' }).click();
     assert.equal(await readFile(await (await downloading).path(), 'utf8'), older.id, 'CSV uses the selected snapshot');
