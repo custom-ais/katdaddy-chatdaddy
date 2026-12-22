@@ -35,6 +35,44 @@ const appointment = (id, createdAt) => ({
   jobber: { accountId:'A', jobId:'J' + id, visitId:'VJ' + id, jobNumber:7802 },
 });
 
+test('tester jobs and repeats stay out of open and closed billing while unrelated completed work is billed', async t => {
+  const f = await fixture(t, '2026-12-05T17:00:00Z', true);
+  const make = id => {
+    const a = appointment(id, '2026-12-01T17:00:00Z');
+    a.jobber.clientId = 'shared-client';
+    return a;
+  };
+  const seed = make('test');
+  const real = { ...make('real'), customerName: 'Another Customer' };
+  const foreign = make('foreign');
+  foreign.jobber.accountId = 'B';
+  for (const a of [seed, make('repeat'), real, foreign]) await f.store.insertAppointment(a);
+  await f.store.kvSet('billing:tester:' + seed.id, { accountId: 'A', jobId: seed.jobber.jobId });
+  // Stale markers with a different linked job or account must not suppress real work.
+  await f.store.kvSet('billing:tester:' + real.id, { accountId: 'A', jobId: 'old-link' });
+  await f.store.kvSet('billing:tester:' + foreign.id, { accountId: 'A', jobId: foreign.jobber.jobId });
+  const calls = [];
+  f.jobber.readReportJobs = async ids => {
+    calls.push(...ids);
+    return new Map(ids.map(id => [id, { ...verifiedJob(id), accountId: id === foreign.jobber.jobId ? 'B' : 'A' }]));
+  };
+  const { open } = await f.ledger.report();
+  assert.deepEqual(calls, [real.jobber.jobId]);
+  assert.deepEqual(open.lines.map(l => l.appointmentId), [real.id]);
+  assert.equal(open.totals.amountDueCents, 1200);
+  assert.equal(open.totals.netRevenueCents, 21651);
+  f.jobber.connectedAccount = async () => ({ id: 'B' });
+  const other = (await f.ledger.report()).open;
+  assert.deepEqual(other.lines.map(l => l.appointmentId), [foreign.id]);
+  assert.equal(other.totals.amountDueCents, 1200);
+  f.jobber.connectedAccount = async () => ({ id: 'A' });
+  f.move('2026-12-15T16:00:00Z');
+  const closed = await f.ledger.report({ period: '2026-11-15' });
+  assert.deepEqual(closed.lines, open.lines);
+  assert.doesNotMatch(billingStatementCsv(closed), /Synthetic booking/);
+  assert.deepEqual(await f.store.appointment(seed.id), seed);
+});
+
 test('the first read on the 15th closes the previous cycle, even before scheduled maintenance', async t => {
   const f = await fixture(t, '2026-12-15T16:00:00Z');
   const visit = appointment('DVS-A', '2026-12-01T17:00:00Z');

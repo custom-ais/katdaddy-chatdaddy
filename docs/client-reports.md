@@ -2,6 +2,12 @@
 
 Sign in as a Master Admin and open **Billing → Client reports**. Check the connected business name before choosing dates. The report covers ChatDaddy bookings for the connected company. It excludes office bookings and unsuccessful or tentative attempts.
 
+### Test bookings
+
+Marked tests stay on the operational schedule and in Jobber. New reports, exports, running booking estimates and future billing exclude these jobs before verification. Monthly reports also drop any outstanding test bookings. Older saved reports and closed statements retain their original values.
+
+An operator can mark an existing ChatDaddy booking in the private server store with the key `billing:tester:<appointment ID>` and the value `{ "accountId": "<Jobber account ID>", "jobId": "<Jobber job ID>" }`. Both identifiers must match that booking. This excludes the linked job and repeat tests in that company with the same full name and either the same Jobber client ID or the same verified phone. Remove all applicable markers to stop the exclusion. Review any earlier charges separately.
+
 ## Run and share a report
 
 1. Choose **Booked from** and **Booked through**. Both dates are included in Arizona time. The form starts with the previous calendar month.

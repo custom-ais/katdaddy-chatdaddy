@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { phoenixDate } from '../shared/domain.mjs';
 import { buildClientReport, clientReportEmail } from './client-report.mjs';
+import { reportBookings } from './report-bookings.mjs';
 import { waitForRequestLock } from './request-lock.mjs';
 import { mailbox } from './sendgrid.mjs';
 
@@ -123,7 +124,7 @@ export function createClientReports({ store, jobber, clock, commissionCents, ema
 
   async function snapshot(ctx, { id, mode, startDate, endDate, email, carry }) {
     const now = clock();
-    const appointments = await store.appointments();
+    const appointments = await reportBookings(store, await store.appointments());
     if (!ctx.account?.id && appointments.some(a => a.source === 'ai_bot' && a.jobber?.accountId)) {
       throw problem('Reconnect Jobber to select the correct company before creating a report.', 409);
     }
