@@ -37,6 +37,25 @@ const iso = (value) => {
   return Number.isFinite(+d) ? d.toISOString() : null;
 };
 
+/** Both reports and statements stop at the last Arizona millisecond before the boundary. */
+export function billingCutoff(endDateExclusive, asOf) {
+  const requested = iso(asOf);
+  if (!requested) throw new RangeError("Invalid statement cutoff.");
+  const periodEnd = iso(Date.parse(calendarDate(endDateExclusive) + "T00:00:00-07:00") - 1);
+  return requested < periodEnd ? requested : periodEnd;
+}
+
+/** Only Jobber completion evidence can supply the date. A later live visit
+ * delays eligibility without substituting its scheduled date for completion. */
+export function completionAtCutoff(check, bookedAt, cutoff) {
+  if (check?.status !== "completed") return { status: check?.status || "unverified", completedAt: null };
+  const completedAt = iso(check.completedAt);
+  if (!completedAt || completedAt < bookedAt) return { status: "unverified", completedAt: null };
+  const billableAt = iso(check.billableAt) || completedAt;
+  const status = completedAt > cutoff ? "completed_later" : billableAt > cutoff ? "upcoming" : "completed";
+  return { status, completedAt, billableAt };
+}
+
 /** Keep the effective time only when an edit changes how this appointment appears on an invoice. */
 export function setBookingStatus(appointment, status, at) {
   const previous = appointment.status;
@@ -61,7 +80,7 @@ export function setBookingStatus(appointment, status, at) {
   appointment.status = status;
 }
 
-function statusAtCutoff(appointment, cutoff) {
+export function statusAtCutoff(appointment, cutoff) {
   const cancelledAt = iso(appointment.cancelledAt);
   // Jobber can report a cancellation after it happened. Its effective time takes precedence.
   if (appointment.status === "cancelled" && (!cancelledAt || cancelledAt <= cutoff)) {
@@ -77,13 +96,23 @@ function statusAtCutoff(appointment, cutoff) {
   return { status, cancelledAt: null };
 }
 
+// A first-time report may start after a job was booked. Recheck older jobs
+// without requiring the operator to have generated a report last month.
+export function belongsInWindow(completion, startDate, bookedOn, previous) {
+  if (completion.status !== "completed") return false;
+  if (phoenixDate(new Date(completion.billableAt)) >= startDate) return true;
+  // Recover a fee once when the ledger closed with an unresolved job or a
+  // booking was reinstated. A saved report alone never authorizes catch-up.
+  return previous.at(-1)?.endDateExclusive === startDate && previous.some(s => inPeriod(bookedOn, s));
+}
+
 // Replay in issue order. A pending line is neither a charge nor a cancellation.
-function billingHistory(previous) {
+export function billingHistory(previous) {
   const outstanding = new Map(), originalFee = new Map(), cancellations = new Set();
   for (const s of previous) {
     for (const line of s.lines) {
       if (line.type === "booking") {
-        outstanding.set(line.appointmentId, { line, period: s.period });
+        outstanding.set(line.appointmentId, { line, period: s.period, legacy: !s.billingBasis });
         originalFee.set(line.appointmentId, line.commissionCents);
       }
       if (line.type === "credit") outstanding.delete(line.appointmentId);
@@ -107,11 +136,10 @@ export function verificationCandidates(appointments, closed, startDate) {
     if (!isActiveBooking(a)) return false;
     // When maintenance missed multiple closes, an old charge may still need
     // a credit followed by a verified reinstatement in a later cycle.
-    if (outstanding.has(a.id) && !a.billingStatusChanges?.some(c => c.to === "cancelled" && c.at >= boundary)) return false;
-    const bookedAt = iso(a.createdAt);
-    if (!bookedAt) return false;
-    const bookedOn = phoenixDate(new Date(bookedAt));
-    return bookedOn >= startDate || closed.some(s => inPeriod(bookedOn, s));
+    // Legacy statements counted bookings. A later completion still belongs
+    // on screen in its own cycle, but cannot create a second charge.
+    if (outstanding.has(a.id) && !outstanding.get(a.id).legacy && !a.billingStatusChanges?.some(c => c.to === "cancelled" && c.at >= boundary)) return false;
+    return Boolean(iso(a.createdAt));
   });
 }
 
@@ -124,12 +152,9 @@ export function buildBillingStatement({
   const startDate = calendarDate(period);
   if (calendarDate(endDateExclusive) <= startDate) throw new RangeError("The end of a billing period must follow its start.");
   if (!Number.isSafeInteger(commissionCents) || commissionCents < 0) throw new RangeError("The commission must be nonnegative whole cents.");
-  const requestedCutoff = iso(asOf);
-  if (!requestedCutoff) throw new RangeError("Invalid statement cutoff.");
-  const periodEnd = iso(Date.parse(`${endDateExclusive}T00:00:00-07:00`) - 1);
-  const cutoff = requestedCutoff < periodEnd ? requestedCutoff : periodEnd;
+  const cutoff = billingCutoff(endDateExclusive, asOf);
   const statement = { period, startDate, endDateExclusive, timezone: "America/Phoenix", asOf: cutoff, jobberAccountId,
-    billingBasis: "jobber_completion", commissionCents, lines: [] };
+    billingBasis: "jobber_completion", cutoffVersion: 1, commissionCents, lines: [] };
   const previous = closedStatements.filter(s => s.endDateExclusive <= startDate).sort((a, b) => a.startDate.localeCompare(b.startDate));
 
   const { outstanding, originalFee, cancellations, jobs, legacyNumbers } = billingHistory(previous);
@@ -159,16 +184,24 @@ export function buildBillingStatement({
       } else if (!cancellations.has(a.id) && (inPeriod(bookedOn, statement) || (cancelledAt && inPeriod(cancelledOn, statement)))) {
         statement.lines.push({ ...base, type: "cancelled", revenueCents: 0, commissionCents: 0 });
       }
+    } else if (priorCharge?.legacy && isActiveBooking({ ...a, status })) {
+      const check = verification.get(a.id);
+      const completion = completionAtCutoff(check, bookedAt, cutoff);
+      if (belongsInWindow(completion, startDate, bookedOn, [])) {
+        statement.lines.push({ ...base, type: "pending", verificationStatus: "previously_listed",
+          completedAt: completion.completedAt, originalPeriod: priorCharge.period,
+          invoiceNumber: check.invoiceNumber ?? null, invoicedOn: check.invoicedOn ?? null,
+          reason: "Already listed on an earlier booking statement. No additional fee.", revenueCents: 0, commissionCents: 0 });
+      }
     } else if ((isActiveBooking({ ...a, status }) || status === "action_needed") && !priorCharge) {
-      // Also pick up a previously unresolved or reinstated visit once its original cycle is closed.
-      if (!inPeriod(bookedOn, statement) && !previous.some(s => inPeriod(bookedOn, s))) continue;
       const check = status === "action_needed" ? null : verification.get(a.id);
-      const completedAt = iso(check?.completedAt);
-      let verificationStatus = check?.status || "unverified";
+      const completion = completionAtCutoff(check, bookedAt, cutoff);
+      const { completedAt } = completion;
+      let verificationStatus = completion.status;
       base.jobberJobNumber = check?.jobNumber ?? base.jobberJobNumber;
       if (verificationStatus === "completed") {
-        if (!base.jobberJobId || !completedAt || completedAt < bookedAt) verificationStatus = "unverified";
-        else if (completedAt > cutoff) verificationStatus = "incomplete";
+        if (!belongsInWindow(completion, startDate, bookedOn, previous)) continue;
+        if (!base.jobberJobId) verificationStatus = "unverified";
         else if (jobs.has(base.jobberJobId) || legacyNumbers.has(String(base.jobberJobNumber))) verificationStatus = "duplicate";
       }
       if (verificationStatus === "completed") {
@@ -178,7 +211,8 @@ export function buildBillingStatement({
           revenueCents: Number.isSafeInteger(check.revenueCents) && check.revenueCents >= 0 ? check.revenueCents : 0,
           commissionCents: originalFee.get(a.id) ?? bookingCommissionCents(a, commissionCents) });
       } else if (inPeriod(bookedOn, statement)) {
-        statement.lines.push({ ...base, type: "pending", verificationStatus, reason: check?.reason ?? null, revenueCents: 0, commissionCents: 0 });
+        statement.lines.push({ ...base, type: "pending", verificationStatus,
+          ...(completedAt ? { completedAt } : {}), reason: check?.reason ?? null, revenueCents: 0, commissionCents: 0 });
       }
     }
   }
@@ -213,14 +247,19 @@ export function billingStatementCsv(statement) {
   const dollars = cents => (cents / 100).toFixed(2);
   // Retain the exact CSV layout on archived statements issued before verification.
   const verified = statement.billingBasis === "jobber_completion";
+  const completionColumn = verified && statement.cutoffVersion === 1;
   const header = ["Cycle start", "Cycle end (exclusive)", "Item", "Booking reference", "Jobber job number",
     "Customer", "Service", "Booked at", "Scheduled at", "Cancelled at", "Original invoice cycle",
-    ...(verified ? ["Verification", "Completed at", "Invoice #", "Date Invoiced", "Revenue (USD)"] : ["Job value (USD)"]), "Commission (USD)"];
+    ...(verified ? ["Verification", "Completed at", ...(completionColumn ? ["Date Completed"] : []), "Invoice #", "Date Invoiced", "Revenue (USD)"] : ["Job value (USD)"]), "Commission (USD)"];
   const rows = [header.map(csvText).join(",")];
   for (const line of statement.lines) {
     const fields = [statement.startDate, statement.endDateExclusive, line.type, line.appointmentId, line.jobberJobNumber,
       line.customerName, line.service, line.bookedAt, line.scheduledAt, line.cancelledAt, line.originalPeriod];
-    if (verified) fields.push(line.verificationStatus, line.completedAt, line.invoiceNumber, line.invoicedOn);
+    if (verified) {
+      fields.push(line.verificationStatus, line.completedAt);
+      if (completionColumn) fields.push(line.completedAt ? phoenixDate(new Date(line.completedAt)) : "");
+      fields.push(line.invoiceNumber, line.invoicedOn);
+    }
     rows.push([...fields.map(csvText), dollars(line.revenueCents), dollars(line.commissionCents)].join(","));
   }
   const summary = [statement.startDate, statement.endDateExclusive, "Total", ...Array(header.length - 5).fill("")];

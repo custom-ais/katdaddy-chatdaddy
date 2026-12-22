@@ -90,7 +90,12 @@ function verify(appointment, record, now) {
     if (!times.every(t => t >= booked && t <= now)) {
       return { ...detail, reason: "Check job and visit completion times in Jobber." };
     }
-    return { ...detail, ...invoice, status: "completed", completedAt: new Date(Math.max(...times)).toISOString() };
+    const completedAt = Math.max(...times);
+    // Use the live schedule, since rescheduling can make the original date stale.
+    // An early close cannot pull a future visit into an earlier billing cycle.
+    const serviceAt = Math.max(...visits.map(v => instant(v.startAt)).filter(Number.isFinite));
+    return { ...detail, ...invoice, status: "completed", completedAt: new Date(completedAt).toISOString(),
+      ...(serviceAt > completedAt ? { billableAt: new Date(serviceAt).toISOString() } : {}) };
   }
   if (jobClosed || visit.isComplete !== false || visit.completedAt != null || job.completedAt != null) {
     return { ...detail, reason: "Jobber has not confirmed both job and visit completion." };

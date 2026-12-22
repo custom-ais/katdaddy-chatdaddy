@@ -15,8 +15,34 @@ function initialStart(now) {
   return billingPeriod(phoenixDate(new Date(now)).endsWith('-15') ? now - 86_400_000 : now, 15);
 }
 
+// Reports can read the ledger without taking a lease, closing a period or changing the cursor.
+export async function readClosedStatements(store, account) {
+  const rows = await store.db.query("select value from bob.kv where key like 'billing:statement:%' order by key");
+  return rows.map(row => row.value).filter(s => !account?.id || !s.jobberAccountId || s.jobberAccountId === account.id);
+}
+
+export async function reportCycleDefaults(store, today) {
+  const cycle = await store.kvGet(stateKey);
+  const day = cycle?.cycleStartDay ?? 15;
+  let start = cycle?.start ?? billingPeriod(today, day);
+  let end = cycle?.end ?? nextBillingBoundary(start, day);
+  let previousStart;
+  // Mirror a delayed close or a change of billing day without issuing a statement.
+  while (end <= today) {
+    previousStart = start;
+    start = end;
+    end = nextBillingBoundary(start, day);
+  }
+  const endDate = new Date(Date.parse(start) - 86_400_000).toISOString().slice(0, 10);
+  if (!previousStart) {
+    const [prior] = await store.db.query(`select value->>'startDate' as start from bob.kv
+      where key like 'billing:statement:%' and value->>'endDateExclusive'=$1 order by key desc limit 1`, [start]);
+    previousStart = prior?.start ?? billingPeriod(endDate, Number(start.slice(-2)));
+  }
+  return { previousCycle: { startDate: previousStart, endDate }, nextCycleStart: end };
+}
+
 export function createBillingLedger({ store, jobber, commissionCents, clock = Date.now }) {
-  const readClosed = async () => (await store.db.query("select value from bob.kv where key like 'billing:statement:%' order by key")).map(row => row.value);
   // A tentative insertion can already contain "confirmed" in JSON while SQL still says "confirming".
   const readAppointments = async account => {
     const rows = await store.db.query("select id, status, data from bob.appointments where data->>'source'='ai_bot'");
@@ -41,8 +67,8 @@ export function createBillingLedger({ store, jobber, commissionCents, clock = Da
     // revision and exact job/visit again when we reload authoritative SQL rows.
     const observed = new Map();
     if (connected?.id && jobber?.readReportJobs) {
-      const [appointments, closed, cycle] = await Promise.all([readAppointments(account), readClosed(), store.kvGet(stateKey)]);
-      const candidates = verificationCandidates(appointments, closed.filter(visible), cycle?.start ?? initialStart(clock()));
+      const [appointments, closed, cycle] = await Promise.all([readAppointments(account), readClosedStatements(store, account), store.kvGet(stateKey)]);
+      const candidates = verificationCandidates(appointments, closed, cycle?.start ?? initialStart(clock()));
       if (candidates.length) {
         const results = await verifyReportAppointments({ appointments: candidates, jobber, now: clock() });
         for (const a of candidates) observed.set(a.id, { original: a, check: results.get(a.id) });
@@ -59,7 +85,7 @@ export function createBillingLedger({ store, jobber, commissionCents, clock = Da
           [stateKey, JSON.stringify(initial)]);
         state = inserted[0]?.value ?? await store.kvGet(stateKey);
       }
-      const closed = (await readClosed()).filter(visible);
+      const closed = await readClosedStatements(store, account);
       const appointments = await readAppointments(account);
       const verification = new Map();
       for (const a of appointments) {

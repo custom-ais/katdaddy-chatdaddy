@@ -39,6 +39,13 @@ test("a verified completed job shows actual invoiced revenue and Arizona dates",
   assert.equal(pending.invoicedOn, null);
 });
 
+test("a future Jobber visit sets the earliest billing time even if marked complete early", async () => {
+  const startAt = "2026-12-15T07:00:00Z";
+  const row = await verify(provider({ visits: page({ ...visit, startAt }) }));
+  assert.equal(row.completedAt, "2026-12-01T18:00:00.000Z");
+  assert.equal(row.billableAt, "2026-12-15T07:00:00.000Z");
+});
+
 test("cancellations and unresolved local bookings cannot become billable from an invoice or local status", async () => {
   const cancelled = await verify(provider(), { ...booking, status: "cancelled" });
   assert.equal(cancelled.status, "cancelled");

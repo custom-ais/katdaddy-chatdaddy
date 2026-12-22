@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { phoenixDate } from '../shared/domain.mjs';
 import { buildClientReport, clientReportEmail } from './client-report.mjs';
+import { readClosedStatements, reportCycleDefaults } from './billing-ledger.mjs';
 import { reportBookings } from './report-bookings.mjs';
 import { waitForRequestLock } from './request-lock.mjs';
 import { mailbox } from './sendgrid.mjs';
@@ -70,10 +71,12 @@ export function createClientReports({ store, jobber, clock, commissionCents, ema
 
   async function list(ctx) {
     const { account, ...visible } = ctx ?? await context();
-    const schedule = await store.kvGet(scheduleKey(visible.scope));
+    const [schedule, defaults] = await Promise.all([
+      store.kvGet(scheduleKey(visible.scope)), reportCycleDefaults(store, visible.today),
+    ]);
     const history = await store.db.query(`select (value->'report') - 'rows' as summary from bob.kv
       where key like $1 order by value->'report'->>'generatedAt' desc, key desc limit 100`, [archiveKey(visible.scope) + '%']);
-    return { ...visible, schedule: publicSchedule(schedule), history: history.map(row => row.summary) };
+    return { ...visible, ...defaults, schedule: publicSchedule(schedule), history: history.map(row => row.summary) };
   }
 
   async function read(id) {
@@ -128,15 +131,25 @@ export function createClientReports({ store, jobber, clock, commissionCents, ema
     if (!ctx.account?.id && appointments.some(a => a.source === 'ai_bot' && a.jobber?.accountId)) {
       throw problem('Reconnect Jobber to select the correct company before creating a report.', 409);
     }
+    const closed = await readClosedStatements(store, ctx.account);
+    // A report never creates a charge. Until a ledger exists, adjacent saved
+    // reports can still identify unresolved work, even across a schedule edit.
+    const pending = new Set(carry);
+    if (!closed.some(s => s.endDateExclusive <= startDate)) {
+      const prior = await store.db.query(`select distinct jsonb_array_elements_text(value->'nextCarry') as id from bob.kv
+        where key like $1 and value->'report'->>'endDate'=$2 and value->'report'->>'cutoffVersion'='1'`,
+        [archiveKey(ctx.scope) + '%', dateKey(Date.parse(startDate) - day)]);
+      for (const row of prior) pending.add(row.id);
+    }
     const { rows, totals, nextCarry, holdEmail } = await buildClientReport({
       appointments, jobber: ctx.jobberReady ? jobber : null, account: ctx.account,
-      now, startDate, endDate, commissionCents, carry, checkCurrent,
+      now, startDate, endDate, commissionCents, carry: pending, closedStatements: closed, checkCurrent,
     });
     const report = {
-      id, mode, businessName: ctx.businessName, startDate, endDate, generatedAt: new Date(now).toISOString(),
+      id, mode, cutoffVersion: 1, businessName: ctx.businessName, startDate, endDate, generatedAt: new Date(now).toISOString(),
       rows, totals, emailStatus: !email ? 'off' : holdEmail ? 'held' : 'pending',
     };
-    const record = { report, nextCarry: mode === 'monthly' ? nextCarry : [] };
+    const record = { report, nextCarry };
     const key = archiveKey(ctx.scope, id);
     const saved = await store.db.query('insert into bob.kv(key,value) values($1,$2::jsonb) on conflict do nothing returning key',
       [key, JSON.stringify(record)]);

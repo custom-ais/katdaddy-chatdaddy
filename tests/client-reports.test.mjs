@@ -28,6 +28,46 @@ function record(id, completedAt = '2026-09-14T15:16:00Z') {
   } };
 }
 
+const novCycle = { startDate: '2026-11-15', endDate: '2026-12-14' };
+const decCycle = { startDate: '2026-12-15', endDate: '2027-01-14' };
+function cycleBooking(id, number, completedAt) {
+  const a = booked(id, { createdAt: '2026-11-23T17:00:00Z', scheduledAt: '2026-12-14T23:00:00Z' });
+  const entry = record(id, completedAt);
+  a.jobber.jobNumber = entry.job.jobNumber = number;
+  const invoice = entry.job.invoices.nodes[0];
+  invoice.invoiceNumber = 'INV-' + number;
+  invoice.issuedDate = completedAt;
+  return { a, entry };
+}
+
+test('a historical report uses Arizona midnight to separate completed jobs from later completions', async () => {
+  const before = cycleBooking('before', 8210, '2026-12-15T06:59:59.999Z');
+  const after = cycleBooking('after', 8211, '2026-12-15T07:00:00.000Z');
+  // Both invoices post after the cutoff. Completion determines which job counts.
+  before.entry.job.invoices.nodes[0].issuedDate = '2026-12-16T19:00:00Z';
+  const jobs = new Map([before, after].map(({ a, entry }) => [a.jobber.jobId, entry]));
+  const report = await buildClientReport({
+    ...novCycle, carry: [], appointments: [before.a, after.a], account: { id: accountId },
+    jobber: { readReportJobs: async () => jobs }, now: Date.parse('2027-03-15T19:00:00Z'),
+    commissionCents: 1200, checkCurrent: async () => {},
+  });
+  assert.deepEqual(report.totals, { listed: 2, billableCount: 1, unverifiedCount: 0, revenueCents: 25819, commissionCents: 1200 });
+  assert.deepEqual(report.nextCarry, [after.a.id]);
+  const byJob = number => report.rows.find(r => r.jobNumber === number);
+  assert.equal(byJob('8210').status, 'completed');
+  assert.equal(byJob('8210').completedOn, '2026-12-14');
+  assert.equal(byJob('8211').completedOn, '2026-12-15');
+  const email = clientReportEmail({ ...report, ...novCycle, businessName: 'Sample' });
+  assert.match(email.html, /Date Completed/);
+  assert.match(email.text, /Date Booked \| Date Completed \| Date Invoiced/);
+  assert.match(email.reportCsv.content, /"12\/14\/2026","12\/16\/2026","Completed"/);
+  assert.equal(byJob('8210').billable, true);
+  assert.equal(byJob('8211').status, 'completed_later');
+  assert.equal(byJob('8211').billable, false);
+  assert.equal(byJob('8211').revenueCents, null);
+  assert.match(clientReportCsv(report), /"Completed later","8211",[^\r\n]*,\r\n/);
+});
+
 test('action_required stays in monthly carry without blocking delivery or contributing to billing', async () => {
   const appointment = booked('open');
   const entry = record(appointment.id, null);
@@ -123,6 +163,9 @@ test('Master-only report includes every booked date, accounts for Arizona time a
   assert.equal(h.mail.length, 0);
   assert.deepEqual(r.rows.map(row => row.status), ['completed', 'cancelled', 'unverified', 'unverified', 'upcoming']);
   assert.deepEqual(r.totals, { listed: 5, billableCount: 1, unverifiedCount: 2, revenueCents: 25819, commissionCents: 850 });
+  assert.equal(r.cutoffVersion, 1);
+  assert.equal(r.rows[0].completedOn, '2026-09-14');
+  assert.equal(r.rows[1].completedOn, null);
   assert.equal(r.rows[0].invoicedOn, '2026-09-15');
   assert.equal(r.rows[1].revenueCents, null);
   assert.equal(r.rows[1].invoiceNumber, 'A-222');
@@ -136,8 +179,8 @@ test('Master-only report includes every booked date, accounts for Arizona time a
   assert.equal(list.history[0].rows, undefined);
   const csv = await h.get('/csv?id=' + r.id);
   assert.match(csv.headers.get('content-type'), /text\/csv/);
-  assert.match(csv.data, /^"Name","Date Booked","Date Invoiced","Status","Job #","Invoice #","Revenue"\r\n/);
-  assert.ok(csv.data.includes(`"'=SUM(1,2)","09/01/2026","09/15/2026","Completed","8100","A-222",258.19`));
+  assert.match(csv.data, /^"Name","Date Booked","Date Completed","Date Invoiced","Status","Job #","Invoice #","Revenue"\r\n/);
+  assert.ok(csv.data.includes(`"'=SUM(1,2)","09/01/2026","09/14/2026","09/15/2026","Completed","8100","A-222",258.19`));
   assert.doesNotMatch(csv.data, /999|Private phone|Secret notes/);
   assert.equal((await h.generate(range)).data.totals.billableCount, 0);
   h.jobber.account = { id: 'B', name: 'Other' };
@@ -207,6 +250,39 @@ test('marking a tester retires existing monthly carry and omits the test from em
   assert.equal((await h.get('?id=' + prior)).data.rows[0].status, 'upcoming');
   assert.match(h.mail[0].reportCsv.content, /Sample pending-test/);
   assert.doesNotMatch(JSON.stringify(h.mail[1]), /Sample pending-test|A-222|8100/);
+});
+
+test('manual reports include earlier bookings completed in range, even without prior report history', async t => {
+  const h = await setup(t);
+  await h.move('2027-03-15');
+  const old = cycleBooking('older', 8209, '2026-11-15T07:00:00Z');
+  const tooEarly = cycleBooking('finished-before', 8208, '2026-11-15T06:59:59.999Z');
+  tooEarly.a.createdAt = '2026-11-10T16:00:00Z';
+  old.a.createdAt = '2026-11-15T06:59:59.999Z';
+  for (const { a, entry } of [
+    old, tooEarly,
+    cycleBooking('prior', 8210, '2026-12-15T06:59:59.999Z'),
+    cycleBooking('rolled', 8211, '2026-12-15T07:00:00.000Z'),
+    cycleBooking('later', 8212, '2027-01-15T07:00:00.000Z'),
+  ]) {
+    await h.store.insertAppointment(a);
+    h.records.set(a.id, entry);
+  }
+  const first = await h.generate(novCycle);
+  assert.equal(first.status, 201);
+  assert.equal(first.data.totals.listed, 4);
+  assert.equal(first.data.totals.billableCount, 2);
+  assert.equal(first.data.rows[0].jobNumber, '8209');
+  assert.equal(first.data.rows[0].carriedOver, true);
+  assert.equal(first.data.rows[0].completedOn, '2026-11-15');
+  const second = await h.generate(decCycle);
+  assert.equal(second.status, 201);
+  assert.deepEqual(second.data.rows.map(r => [r.jobNumber, r.status, r.carriedOver, r.billable, r.revenueCents]).sort(),
+    [['8211', 'completed', true, true, 25819], ['8212', 'completed_later', true, false, null]]);
+  assert.deepEqual(second.data.totals, { listed: 2, billableCount: 1, unverifiedCount: 0, revenueCents: 25819, commissionCents: 1200 });
+  const third = await h.generate({ startDate: '2027-01-15', endDate: '2027-02-14' });
+  assert.equal(third.status, 201);
+  assert.deepEqual(third.data.rows.map(r => [r.jobNumber, r.carriedOver, r.billable, r.bookedOn]), [['8212', true, true, '2026-11-23']]);
 });
 
 test('a recurring month-end run survives February, carries unfinished work once and sends one account-bound CSV per run', async t => {

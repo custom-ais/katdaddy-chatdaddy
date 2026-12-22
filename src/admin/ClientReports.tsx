@@ -7,15 +7,17 @@ const base = '/api/admin/billing/reports';
 type Range = { startDate: string; endDate: string };
 type Schedule = Range & { mode: 'once' | 'monthly'; nextRun: string; anchorDay: number; email: string };
 type Summary = Range & {
+  cutoffVersion?: number;
   id: string; generatedAt: string; mode: 'manual' | Schedule['mode']; emailStatus: keyof typeof emailLabels;
   totals: { listed: number; billableCount: number; revenueCents: number; commissionCents: number; unverifiedCount: number };
 };
 type Settings = {
   scope: string; today: string; businessName: string; jobberReady: boolean; emailReady: boolean; cronReady: boolean;
+  previousCycle?: Range; nextCycleStart?: string;
   schedule: Schedule | null; history: Summary[];
 };
 type Row = {
-  name: string; bookedOn: string; invoicedOn: string | null; status: keyof typeof statuses;
+  name: string; bookedOn: string; completedOn?: string | null; invoicedOn: string | null; status: keyof typeof statuses;
   jobNumber: string | null; invoiceNumber: string | null; revenueCents: number | null;
   reason?: string; billable: boolean; carriedOver: boolean;
 };
@@ -27,11 +29,12 @@ const emailLabels = {
   rejected: 'Email rejected', failed_or_uncertain: 'Email delivery unconfirmed', held: 'Email held for review',
 };
 const statuses = {
-  completed: 'Completed', upcoming: 'Upcoming', cancelled: 'Cancelled', in_progress: 'In progress',
+  previously_listed: 'Completed · Prior statement',
+  completed: 'Completed', completed_later: 'Completed later', upcoming: 'Upcoming', cancelled: 'Cancelled', in_progress: 'In progress',
   unscheduled: 'Unscheduled', incomplete: 'Incomplete', action_required: 'Action required', unverified: 'Unverified',
 };
 const columns = [
-  ['name', 'Name'], ['bookedOn', 'Date Booked'], ['invoicedOn', 'Date Invoiced'], ['status', 'Status'],
+  ['name', 'Name'], ['bookedOn', 'Date Booked'], ['completedOn', 'Date Completed'], ['invoicedOn', 'Date Invoiced'], ['status', 'Status'],
   ['jobNumber', 'Job #'], ['invoiceNumber', 'Invoice #'], ['revenueCents', 'Revenue'],
 ] as const;
 type SortKey = typeof columns[number][0];
@@ -57,9 +60,9 @@ function monthlyPeriod(nextRun: string, anchor: number) {
 
 function DateFields({ range, onChange, max }: { range: Range; onChange: (r: Range) => void; max: string }) {
   return <>
-    <Field label="Booked from" className="min-w-0"><input className={inputClass + ' min-w-0 max-sm:px-2'} type="date" required max={max}
+    <Field label="Period start" className="min-w-0"><input className={inputClass + ' min-w-0 max-sm:px-2'} type="date" required max={max}
       value={range.startDate} onChange={e => onChange({ ...range, startDate: e.target.value })} /></Field>
-    <Field label="Booked through" className="min-w-0"><input className={inputClass + ' min-w-0 max-sm:px-2'} type="date" required max={max} min={range.startDate}
+    <Field label="Period end" className="min-w-0"><input className={inputClass + ' min-w-0 max-sm:px-2'} type="date" required max={max} min={range.startDate}
       value={range.endDate} onChange={e => onChange({ ...range, endDate: e.target.value })} /></Field>
   </>;
 }
@@ -69,7 +72,7 @@ function ScheduleEditor({ settings, initialRange, onClose, onSave }: {
 }) {
   const { schedule, today, cronReady, jobberReady, emailReady } = settings;
   const [mode, setMode] = useState<Schedule['mode']>(schedule?.mode ?? 'monthly');
-  const [nextRun, setNextRun] = useState(schedule?.nextRun ?? monthStart(offset(monthStart(today), 31)));
+  const [nextRun, setNextRun] = useState(schedule?.nextRun ?? settings.nextCycleStart ?? monthStart(offset(monthStart(today), 31)));
   const [range, setRange] = useState<Range>(schedule?.mode === 'once' ? reportRange(schedule) : initialRange);
   const [sendEmail, setSendEmail] = useState(Boolean(schedule?.email));
   const [email, setEmail] = useState(schedule?.email ?? '');
@@ -99,7 +102,7 @@ function ScheduleEditor({ settings, initialRange, onClose, onSave }: {
         </Field>
         {monthly ? validRun && <div className="rounded-xl bg-slate-50 p-3 text-sm text-slate-700 sm:col-span-2">
           <p className="font-bold">Next report covers {label(monthlyPeriod(nextRun, anchor))}</p>
-          <p className="mt-1">Runs on day {anchor} of each month{anchor > 28 ? ' or the last day of shorter months' : ''}. Each report covers bookings through the previous day and rechecks pending jobs from earlier monthly reports.</p>
+          <p className="mt-1">Runs on day {anchor} of each month{anchor > 28 ? ' or the last day of shorter months' : ''}. Each report counts jobs completed during the period, including earlier bookings.</p>
         </div> : <DateFields range={range} onChange={setRange} max={validRun ? offset(nextRun, -1) : today} />}
         <div className="space-y-2 border-t border-slate-200 pt-2 sm:col-span-2">
           <Toggle label="Email each scheduled report" checked={sendEmail} onChange={setSendEmail} disabled={!emailReady && !sendEmail}
@@ -135,7 +138,7 @@ function cell(row: Row, key: SortKey) {
   switch (key) {
     case 'name': return <><b>{row.name || '—'}</b>{row.carriedOver && <span className="block text-xs text-slate-600">Carried over</span>}</>;
     case 'status': return <Status row={row} />;
-    case 'bookedOn': case 'invoicedOn': return row[key] ? numericDate.format(date(row[key])) : '—';
+    case 'bookedOn': case 'completedOn': case 'invoicedOn': return row[key] ? numericDate.format(date(row[key])) : '—';
     case 'revenueCents': return row.revenueCents == null ? '—' : usd(row.revenueCents);
     default: return row[key] || '—';
   }
@@ -151,7 +154,7 @@ const reportStyles = `
   [data-client-report] tr { break-inside: avoid; }
 }
 @media screen and (min-width: 851px) and (max-width: 1050px) {
-  [data-client-report] th { font-size: 12px; padding-inline: 7px; }
+  [data-client-report] :is(th, td) { font-size: 12px; padding-inline: 5px; }
 }
 @media screen and (max-width: 850px) {
   [data-client-report] :is(table, tbody) { display: block; }
@@ -159,11 +162,12 @@ const reportStyles = `
   [data-client-report] tbody tr:not(.hidden) { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 1rem; }
   [data-client-report] td { padding: 0; min-width: 0; }
   [data-client-report] td::before { display: block; content: attr(data-label); font-size: 12px; color: #475569; }
-  [data-client-report] td:first-child { grid-column: 1 / -1; font-size: 16px; }
+  [data-client-report] td:first-child { font-size: 16px; }
   [data-client-report] td:first-child::before { display: none; }
-  [data-client-report] td:nth-child(4) { grid-row: 2; }
-  [data-client-report] td:nth-child(7) { grid-row: 2; grid-column: 2; }
-  [data-client-report] td:nth-child(3), [data-client-report] td:nth-child(6) { text-align: right; }
+  [data-client-report] [data-key="jobNumber"] { grid-area: 1 / 2; text-align: right; }
+  [data-client-report] [data-key="status"] { grid-area: 2 / 1; }
+  [data-client-report] [data-key="revenueCents"] { grid-area: 2 / 2; }
+  [data-client-report] :is([data-key="completedOn"], [data-key="invoiceNumber"]) { text-align: right; }
 }
 `;
 
@@ -199,7 +203,7 @@ function ReportTable({ rows }: { rows: Row[] }) {
           const active = key === sort;
           const Icon = !active ? ArrowUpDown : direction === 1 ? ArrowUp : ArrowDown;
           return <th key={key} scope="col" aria-label={text} aria-sort={active ? direction === 1 ? 'ascending' : 'descending' : 'none'}
-            className={`px-3 py-3 first:w-[19%] first:pl-5 last:pr-5 last:text-right print:w-auto ${key === 'status' ? 'w-[18%]' : key.endsWith('Number') ? 'w-[11%]' : ''}`}>
+            className={`px-2 py-3 first:w-[17%] first:pl-5 last:pr-5 last:text-right print:w-auto ${key === 'status' ? 'w-[16%]' : key.endsWith('Number') ? 'w-[9%]' : ''}`}>
             <button type="button" className="inline-flex items-center gap-1 text-left max-[851px]:hidden print:inline-flex" onClick={() => { setSort(key); setDirection(active ? -direction : 1); }}>
               {text}<Icon size={13} className="shrink-0 print:hidden" /></button>
           </th>;
@@ -207,7 +211,7 @@ function ReportTable({ rows }: { rows: Row[] }) {
       </thead>
       <tbody className="divide-y divide-slate-200">{sorted.map((row, i) =>
         <tr key={i} className={'even:bg-slate-50 hover:bg-orange-50/60 ' + (filter && row.status !== filter ? 'hidden print:table-row' : '')}>
-          {columns.map(([key, text]) => <td key={key} data-label={text} className="px-3 py-3 align-top wrap-anywhere first:pl-5 last:pr-5 last:text-right last:font-bold">{cell(row, key)}</td>)}
+          {columns.map(([key, text]) => <td key={key} data-key={key} data-label={text} className="px-2 py-3 align-top wrap-anywhere first:pl-5 last:pr-5 last:text-right last:font-bold">{cell(row, key)}</td>)}
         </tr>)}</tbody>
     </table>
   </>;
@@ -235,7 +239,12 @@ export function ClientReport({ report }: { report: Report }) {
         {metrics.map(([text, value]) => <div key={text}><dt className="text-xs font-bold text-slate-600">{text}</dt>
           <dd className="text-xl font-extrabold tabular-nums wrap-anywhere">{value}</dd></div>)}
       </dl>
-      <p className="text-sm text-slate-600">Commission covers completed jobs verified by Jobber. Revenue includes only verified invoice amounts for those jobs.</p>
+      {report.cutoffVersion ? <p className="text-sm text-slate-600">
+        Date Completed is the later of job closure and final visit completion in Jobber.
+        {' '}Earlier bookings count when completed in this period. Jobs completed after {numericDate.format(date(report.endDate))} Arizona time carry forward.
+      </p> : <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+        This older report did not save completion dates. Its totals may include jobs completed after the period ended. Run the report again to apply the billing cutoff.
+      </p>}
       {missingRevenue > 0 && <p className="text-sm text-amber-900">The revenue total excludes {missingRevenue} completed {missingRevenue === 1 ? 'job' : 'jobs'} without a verified invoice amount.</p>}
       {t.unverifiedCount > 0 && <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
         {t.unverifiedCount} {t.unverifiedCount === 1 ? 'job needs' : 'jobs need'} verification and {t.unverifiedCount === 1 ? 'is' : 'are'} excluded from billing.
@@ -269,9 +278,11 @@ export default function ClientReports() {
       const result = await api<Settings>(base, { signal });
       if (signal.aborted) return;
       setSettings(result);
-      setRange(result.history.length ? reportRange(result.history[0]) : previousMonth(result.today));
-      if (result.history.length) {
-        const latest = await api<Report>(base + '?id=' + encodeURIComponent(result.history[0].id), { signal });
+      const cycle = result.previousCycle;
+      const saved = cycle ? result.history.find(item => item.cutoffVersion && item.startDate === cycle.startDate && item.endDate === cycle.endDate) : result.history[0];
+      setRange(reportRange(cycle ?? saved ?? previousMonth(result.today)));
+      if (saved) {
+        const latest = await api<Report>(base + '?id=' + encodeURIComponent(saved.id), { signal });
         if (!signal.aborted) setReport(latest);
       }
     }
@@ -298,6 +309,11 @@ export default function ClientReports() {
   }
 
   const schedule = settings?.schedule;
+  const previousCycle = settings?.previousCycle;
+  function changeRange(next: Range) {
+    setRange(next);
+    if (report && (report.startDate !== next.startDate || report.endDate !== next.endDate)) setReport(null);
+  }
   return <>
     <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 print:hidden">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -320,15 +336,16 @@ export default function ClientReports() {
         {schedule && !settings.cronReady && <ErrorNote>The scheduled task needs server configuration before reports can run automatically.</ErrorNote>}
         <form onSubmit={e => { e.preventDefault(); void openReport(); }}>
           <fieldset disabled={!!busy} className="grid min-w-0 items-end gap-3 min-[355px]:grid-cols-2 sm:grid-cols-[1fr_1fr_auto]">
-            <DateFields range={range} onChange={setRange} max={settings.today} />
+            <DateFields range={range} onChange={changeRange} max={settings.today} />
             <button className={primaryButton + ' max-sm:col-span-full'}><FileSpreadsheet size={16} />Run report</button>
           </fieldset>
-          <p className="mt-2 text-xs text-slate-600">Includes both dates. Saves a copy without sending email or changing statements.
-            {report?.rows.some(row => row.carriedOver) && ' Manual runs omit earlier bookings carried over from other months.'}</p>
+          {previousCycle && <button type="button" className="mt-2 py-1 text-left text-xs font-bold text-slate-700 underline underline-offset-2" disabled={!!busy}
+            onClick={() => changeRange(reportRange(previousCycle))}>Use last billing cycle · {label(previousCycle)}</button>}
+          <p className="mt-2 text-xs text-slate-600">Counts jobs completed in this period, including jobs booked earlier. Both dates are inclusive in Arizona time. Saves a copy without sending email or changing statements.</p>
         </form>
         {settings.history.length > 0 && <Field label="Saved reports">
           <select className={inputClass + ' truncate'} disabled={!!busy} value={report?.id ?? ''} onChange={e => void openReport(e.target.value)}>
-            {!report && <option value="" disabled>Choose a report</option>}
+            <option value="" disabled>Choose a report</option>
             {settings.history.map(item => <option key={item.id} value={item.id}>
               {label(item)} · {modes[item.mode]} · {timestamp.format(new Date(item.generatedAt))} · {emailLabels[item.emailStatus]}
             </option>)}
