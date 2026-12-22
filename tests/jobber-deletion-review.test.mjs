@@ -18,7 +18,7 @@ function signedEvent(topic, a, occurredAt) {
 }
 
 for (const topic of ['JOB_DESTROY', 'VISIT_DESTROY']) {
-  test(`a signed post-start ${topic} preserves billing until the Master confirms against a fresh Jobber read`, async t => {
+  test(`a signed post-start ${topic} stays unbilled until the Master checks the cancellation in Jobber`, async t => {
     const h = await harness(t, { rest: true });
     const booking = await h.book();
     assert.equal(booking.status, 201);
@@ -49,7 +49,8 @@ for (const topic of ['JOB_DESTROY', 'VISIT_DESTROY']) {
     await sync.maintain();
     const bill = await ledger.report();
     assert.deepEqual(bill.needsReview.map(r => [r.id, r.reason]), [[a.id, 'deleted']]);
-    assert.equal(bill.open.totals.amountDueCents, 1200);
+    assert.equal(bill.open.totals.amountDueCents, 0);
+    assert.equal(bill.open.lines[0].verificationStatus, 'unverified');
     await assert.rejects(sync.confirmReviewed({ ...input, verified: false }, 'master-fixture'), { status: 400 });
     for (const changed of [
       { ...matching, accountId: 'different' },

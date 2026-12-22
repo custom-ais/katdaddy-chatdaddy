@@ -9,7 +9,7 @@ import { createCancellationSync } from '../server/cancellation-sync.mjs';
 import { createBillingLedger } from '../server/billing-ledger.mjs';
 import { harness } from './helpers.mjs';
 
-test('signed Jobber cancellation removes an active ChatDaddy booking, notifies the named owner once and credits the next invoice', async t => {
+test('signed Jobber cancellation removes an active booking, notifies the owner once and credits a legacy charge', async t => {
   const messages = [];
   const sendgrid = { configured: true, async sendEmail(to, message) {
     messages.push({ to, ...message });
@@ -55,7 +55,18 @@ test('signed Jobber cancellation removes an active ChatDaddy booking, notifies t
   assert.equal(booked.status,201,JSON.stringify(booked.data));
   const a = await h.store.appointment(booked.data.receipt.id);
   assert.ok(a.jobber.jobId && a.jobber.accountId);
-  assert.equal((await bill()).open.totals.amountDueCents,1200);
+  const { open } = await bill();
+  assert.equal(open.totals.amountDueCents,0);
+  assert.equal(open.lines[0].type,'pending');
+  // Simulate a statement frozen under the original per-booking policy before
+  // the upgrade. Only an actual legacy charge should generate a credit.
+  const legacyStatement = { ...open, lines:[{...open.lines[0], type:'booking', revenueCents:17900, commissionCents:1200}],
+    totals:{...open.totals, bookingCount:1, bookedRevenueCents:17900, netRevenueCents:17900, commissionCents:1200, amountDueCents:1200} };
+  delete legacyStatement.jobberAccountId;
+  delete legacyStatement.billingBasis;
+  delete legacyStatement.lines[0].verificationStatus;
+  delete legacyStatement.lines[0].jobberJobId;
+  await h.store.kvSet('billing:statement:' + open.period, legacyStatement);
   const before = (await h.call('/api/admin/data',{cookie:staff})).data.analyticsAppointments;
   assert.deepEqual(before.map(row => [row.id,row.status]), [[a.id,'confirmed']]);
   move('2026-10-15T07:05:00Z');
@@ -68,6 +79,7 @@ test('signed Jobber cancellation removes an active ChatDaddy booking, notifies t
   assert.match(invoice.headers.get('content-type'),/text\/csv/);
   assert.match(invoice.headers.get('content-disposition'),/2026-09-15\.csv/);
   assert.ok(invoice.data.includes(a.id));
+  assert.match(invoice.data, /"Job value \(USD\)","Commission \(USD\)"/);
   assert.match(invoice.data,/"Total".*,179\.00,12\.00/);
 
   h.jobber.accountIdentity = async () => h.jobber.account;
@@ -144,7 +156,7 @@ test('an unscheduled visit prompts review, survives a Jobber outage and clears w
       visits: { nodes: [visit], pageInfo: { hasNextPage: false } } } });
   await sync.maintain();
   assert.deepEqual((await ledger.report()).needsReview.map(row => row.id), [a.id]);
-  assert.equal((await ledger.report()).open.totals.amountDueCents, 1200);
+  assert.equal((await ledger.report()).open.totals.amountDueCents, 0);
   visit = { ...unscheduled, startAt: a.scheduledAt, visitStatus: 'UPCOMING' };
   await send();
   assert.equal((await ledger.report()).needsReview.length, 0);

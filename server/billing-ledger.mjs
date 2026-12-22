@@ -1,39 +1,72 @@
 import { phoenixDate } from '../shared/domain.mjs';
-import { billingPeriod, nextBillingBoundary, buildBillingStatement } from './billing-statement.mjs';
+import { billingPeriod, nextBillingBoundary, buildBillingStatement, verificationCandidates } from './billing-statement.mjs';
 import { waitForRequestLock } from './request-lock.mjs';
+import { inOtherAccount } from './jobber-account.mjs';
+import { verifyReportAppointments } from './report-verification.mjs';
 
 const stateKey = 'billing:cycle';
 const statementKey = period => 'billing:statement:' + period;
 const missing = () => Object.assign(new Error('Billing statement not found.'), { status: 404 });
 const changed = () => Object.assign(new Error('The billing cycle changed. Refresh and try again.'), { status: 409 });
 
-export function createBillingLedger({ store, commissionCents, clock = Date.now }) {
+function initialStart(now) {
+  // On the first closing day, even a portal read before the cron must close yesterday's cycle.
+  return billingPeriod(phoenixDate(new Date(now)).endsWith('-15') ? now - 86_400_000 : now, 15);
+}
+
+export function createBillingLedger({ store, jobber, commissionCents, clock = Date.now }) {
+  const readClosed = async () => (await store.db.query("select value from bob.kv where key like 'billing:statement:%' order by key")).map(row => row.value);
+  // A tentative insertion can already contain "confirmed" in JSON while SQL still says "confirming".
+  const readAppointments = async account => (await store.db.query("select id, status, data from bob.appointments where data->>'source'='ai_bot'"))
+    .map(({ id, status, data }) => ({ ...data, id, status })).filter(a => !inOtherAccount(a, account));
+
   async function report({ changeDay, period, currentStatement = false } = {}) {
     if (changeDay !== undefined && (!Number.isInteger(changeDay) || changeDay < 1 || changeDay > 28)) {
       throw Object.assign(new Error('Choose a billing start day from 1 through 28.'), { status: 400 });
     }
+    let connected = null;
+    try { connected = await (jobber?.connectedAccount ? jobber.connectedAccount() : jobber?.accountIdentity?.()); }
+    catch { /* Retain the last known company during an outage, without claiming a live verification. */ }
+    const account = connected?.id ? connected : await store.kvGet('jobber:account');
+    const visible = s => !account?.id || !s.jobberAccountId || s.jobberAccountId === account.id;
     if (period != null) {
       const snapshot = await store.kvGet(statementKey(period));
+      if (snapshot && !visible(snapshot)) throw missing();
       if (snapshot) return snapshot;
+    }
+    // Never hold the billing lease across remote reads. Bind results to the same
+    // revision and exact job/visit again when we reload authoritative SQL rows.
+    const observed = new Map();
+    if (connected?.id && jobber?.readReportJobs) {
+      const [appointments, closed, cycle] = await Promise.all([readAppointments(account), readClosed(), store.kvGet(stateKey)]);
+      const candidates = verificationCandidates(appointments, closed.filter(visible), cycle?.start ?? initialStart(clock()));
+      if (candidates.length) {
+        const results = await verifyReportAppointments({ appointments: candidates, jobber, now: clock() });
+        for (const a of candidates) observed.set(a.id, { original: a, check: results.get(a.id) });
+      }
     }
     const lock = await waitForRequestLock(store, stateKey);
     try {
       const now = clock(), today = phoenixDate(new Date(now));
       let state = await store.kvGet(stateKey);
       if (!state) {
-        // On the first closing day, even a portal read before the cron must close yesterday's cycle.
-        const start = billingPeriod(today.endsWith('-15') ? now - 86_400_000 : now, 15);
+        const start = initialStart(now);
         const initial = { version: 1, cycleStartDay: 15, start, end: nextBillingBoundary(start, 15) };
         const inserted = await store.db.query('insert into bob.kv(key,value) values($1,$2::jsonb) on conflict do nothing returning value',
           [stateKey, JSON.stringify(initial)]);
         state = inserted[0]?.value ?? await store.kvGet(stateKey);
       }
-      const closed = (await store.db.query("select value from bob.kv where key like 'billing:statement:%' order by key")).map(row => row.value);
-      // A tentative insertion can already contain "confirmed" in JSON while SQL still says "confirming".
-      const appointments = (await store.db.query("select id, status, data from bob.appointments where data->>'source'='ai_bot'"))
-        .map(({ id, status, data }) => ({ ...data, id, status }));
+      const closed = (await readClosed()).filter(visible);
+      const appointments = await readAppointments(account);
+      const verification = new Map();
+      for (const a of appointments) {
+        const { original, check } = observed.get(a.id) || {};
+        if (check && a.revision === original.revision && a.status === original.status && a.createdAt === original.createdAt &&
+            a.jobber?.jobId === original.jobber?.jobId && a.jobber?.visitId === original.jobber?.visitId &&
+            a.jobber?.accountId === original.jobber?.accountId && a.jobber?.jobNumber === original.jobber?.jobNumber) verification.set(a.id, check);
+      }
       const build = at => buildBillingStatement({ period: state.start, endDateExclusive: state.end, cycleStartDay: state.cycleStartDay,
-        appointments, closedStatements: closed, commissionCents, asOf: at });
+        appointments, verification, jobberAccountId: account?.id, closedStatements: closed, commissionCents, asOf: at });
       while (state.end <= today) {
         const snapshot = build(Date.parse(state.end + 'T00:00:00-07:00') - 1);
         const next = { ...state, version: (state.version ?? 0) + 1, start: state.end, end: nextBillingBoundary(state.end, state.cycleStartDay) };
@@ -62,7 +95,7 @@ export function createBillingLedger({ store, commissionCents, clock = Date.now }
       if (period != null || currentStatement) return open;
       const latest = await store.db.query(`select data from bob.appointments where data->>'cancellationSource'='jobber'
         order by data->>'cancelledAt' desc, id limit 100`);
-      const notices = latest.map(({data: a}) => ({id:a.id, customerName:a.customerName, package:a.package, scheduledAt:a.scheduledAt,
+      const notices = latest.filter(({data}) => !inOtherAccount(data, account)).map(({data: a}) => ({id:a.id, customerName:a.customerName, package:a.package, scheduledAt:a.scheduledAt,
         cancelledAt:a.cancelledAt, emailStatus:a.cancellationEmailStatus || 'pending'}));
       const syncStatus = await store.kvGet('jobber:cancellation-subscription-status');
       const reviews = await store.db.query(`select a.data, k.value->>'reason' as reason from bob.appointments a join bob.kv k on k.key='jobber:cancel-review:' || a.id
@@ -70,7 +103,7 @@ export function createBillingLedger({ store, commissionCents, clock = Date.now }
           and a.data->'jobber'->>'accountId'=k.value->>'accountId'
           and a.jobber_job_id=k.value->>'jobId' and a.jobber_visit_id=k.value->>'visitId'
         order by a.start_ms, a.id`);
-      const needsReview = reviews.map(({data: a, reason}) => ({id:a.id, customerName:a.customerName, package:a.package, scheduledAt:a.scheduledAt, revision:a.revision, reason:reason || 'unscheduled'}));
+      const needsReview = reviews.filter(({data}) => !inOtherAccount(data, account)).map(({data: a, reason}) => ({id:a.id, customerName:a.customerName, package:a.package, scheduledAt:a.scheduledAt, revision:a.revision, reason:reason || 'unscheduled'}));
       return {cycleStartDay:state.cycleStartDay, open, closed:closed.map(({lines, ...summary}) => summary).reverse(), notices, needsReview, syncStatus};
     } finally { await lock.release(); }
   }

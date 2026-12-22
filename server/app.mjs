@@ -44,6 +44,8 @@ import { withTiming, step, timingSummary, serverTimingHeader } from "./timing.mj
 // Booking-flow endpoints report where their time went (header, log line, BOB activity).
 const TIMED_PATHS = new Set(["/api/availability", "/api/holds", "/api/holds/extras", "/api/bookings", "/api/approvals", "/api/contact", "/api/verify/check"]);
 import { chatTurn } from "./chat.mjs";
+import { createClientReports } from './client-reports.mjs';
+import { clientReportCsv, clientReportFilename } from './client-report.mjs';
 import { createBillingLedger } from './billing-ledger.mjs';
 import { billingStatementCsv, setBookingStatus } from './billing-statement.mjs';
 import { createCancellationSync } from './cancellation-sync.mjs';
@@ -145,7 +147,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
     if (names.includes(key) && typeof target[key] === 'function') return async (...args) => { await currentAdmin(); return target[key](...args); };
     return Reflect.get(target, key);
   } });
-  jobber = guardProvider(jobber, ['ensureClientAndProperty', 'createScheduledJob', 'exchangeCode', 'disconnect', 'verifyScheduledVisit', 'verifyAssignment', 'listUsers', 'readCancellationJob']);
+  jobber = guardProvider(jobber, ['ensureClientAndProperty', 'createScheduledJob', 'exchangeCode', 'disconnect', 'verifyScheduledVisit', 'verifyAssignment', 'listUsers', 'readCancellationJob', 'readReportJobs', 'accountIdentity', 'connectedAccount']);
   geo = guardProvider(geo, ['geocode', 'geocodeMany', 'serviceAreaSamples', 'driveMinutes']);
   twilio = guardProvider(twilio, ['sendSms', 'sendVerification', 'checkVerification']);
   sendgrid = guardProvider(sendgrid, ['sendEmail']);
@@ -212,7 +214,8 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
     return /^(?:off|none|false|)$/i.test(value) ? "" : value;
   };
   const commissionCents = Number.isInteger(Number(env.BOOKING_COMMISSION_CENTS)) && Number(env.BOOKING_COMMISSION_CENTS) >= 0 && env.BOOKING_COMMISSION_CENTS !== undefined && env.BOOKING_COMMISSION_CENTS !== "" ? Number(env.BOOKING_COMMISSION_CENTS) : COMMISSION_CENTS;
-  const billing = createBillingLedger({ store, commissionCents, clock });
+  const billing = createBillingLedger({ store, jobber, commissionCents, clock });
+  const reports = createClientReports({ store, jobber, commissionCents, clock, emailReady, deliverEmail, cronReady: Boolean(env.CRON_SECRET) });
   const jobberSync = cancellationSync || createCancellationSync({ store, jobber, sendgrid, env, clock });
   const sendBookingReport = async (appointment, config) => {
     try {
@@ -221,10 +224,6 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
       const appointments = await store.appointments();
       if (appointments.some(a => a.id === appointment.id && a.status === 'cancelled')) return { status: 'skipped' };
       const totals = bookingTotals(appointments, appointment, { commissionCents });
-      if (useSendGrid && sendgrid?.configured) {
-        const statement = await billing.report({ currentStatement: true });
-        totals.billingCycle = { start: statement.startDate, ...statement.totals };
-      }
       return await deliverEmailOnce({ store, kind: "booking_report", id: appointment.id, to, clock,
         enabled: true, configured: useSendGrid && Boolean(sendgrid?.configured),
         message: bookingReportEmail(appointment, totals, config),
@@ -1015,9 +1014,10 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
       }
     }
     try {
-      if (method === 'GET' && pathname === '/api/maintenance/billing') {
+      if (method === 'GET' && ['/api/maintenance/billing', '/api/maintenance/reports'].includes(pathname)) {
         if (!env.CRON_SECRET || !safeEqual(req.headers.authorization || '', 'Bearer ' + env.CRON_SECRET)) fail(401, 'Cron authorization required.');
         await store.init();
+        if (pathname === '/api/maintenance/reports') return send(200, { ok: true, report: await reports.runDue() });
         // Run the close independently so a busy Jobber account cannot delay the invoice.
         const tasks = await Promise.allSettled([
           billing.report({ currentStatement: true }),
@@ -1749,6 +1749,20 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         }
         if (method === 'GET' && pathname === '/api/admin/api-costs') {
           return send(200, await store.apiCostsForMonth(url.searchParams.get('month') ?? undefined));
+        }
+        if (pathname === '/api/admin/billing/reports') {
+          if (method === 'GET') return send(200, url.searchParams.has('id') ? await reports.read(url.searchParams.get('id')) : await reports.list());
+          if (method === 'PATCH') return send(200, await reports.savePlan(await readBody(req)));
+          if (method === 'POST') {
+            await rate(req, 'client-reports', 20, 600_000);
+            return send(201, await reports.generate(await readBody(req)));
+          }
+        }
+        if (method === 'GET' && pathname === '/api/admin/billing/reports/csv') {
+          const report = await reports.read(url.searchParams.get('id'));
+          await currentAdmin();
+          response = { status: 200, csv: clientReportCsv(report), filename: clientReportFilename(report) };
+          return;
         }
         if (method === 'POST' && pathname === '/api/admin/billing/confirm-cancellation') {
           // Use the guarded provider and database for this named-user mutation.

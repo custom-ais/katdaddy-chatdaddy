@@ -1,5 +1,5 @@
 import { phoenixDate } from "../shared/domain.mjs";
-import { COMMISSION_CENTS, bookingCommissionCents, bookingValueCents, isBillableBooking } from "./booking-report.mjs";
+import { COMMISSION_CENTS, bookingCommissionCents, isActiveBooking } from "./booking-report.mjs";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 function calendarDate(value) {
@@ -43,7 +43,7 @@ export function setBookingStatus(appointment, status, at) {
   if (status === previous) return;
   const changedAt = new Date(at).toISOString();
   if (appointment.source === "ai_bot" && (previous === "cancelled" || status === "cancelled" ||
-      isBillableBooking(appointment) !== isBillableBooking({ ...appointment, status }))) {
+      isActiveBooking(appointment) !== isActiveBooking({ ...appointment, status }))) {
     const history = appointment.billingStatusChanges ??= [];
     // A cancellation recorded before history was introduced still has a known effective date.
     if (previous === "cancelled" && !history.length && iso(appointment.cancelledAt)) {
@@ -77,9 +77,47 @@ function statusAtCutoff(appointment, cutoff) {
   return { status, cancelledAt: null };
 }
 
+// Replay in issue order. A pending line is neither a charge nor a cancellation.
+function billingHistory(previous) {
+  const outstanding = new Map(), originalFee = new Map(), cancellations = new Set();
+  for (const s of previous) {
+    for (const line of s.lines) {
+      if (line.type === "booking") {
+        outstanding.set(line.appointmentId, { line, period: s.period });
+        originalFee.set(line.appointmentId, line.commissionCents);
+      }
+      if (line.type === "credit") outstanding.delete(line.appointmentId);
+      if (line.type === "cancelled" || line.type === "credit") cancellations.add(line.appointmentId);
+    }
+  }
+  // Older frozen statements carry the human-readable number only.
+  const jobs = new Set(), legacyNumbers = new Set();
+  for (const { line } of outstanding.values()) {
+    if (line.jobberJobId) jobs.add(line.jobberJobId);
+    else if (line.jobberJobNumber != null) legacyNumbers.add(String(line.jobberJobNumber));
+  }
+  return { outstanding, originalFee, cancellations, jobs, legacyNumbers };
+}
+
+/** Only recheck unresolved charges, including earlier cycles that closed before completion. */
+export function verificationCandidates(appointments, closed, startDate) {
+  const { outstanding } = billingHistory(closed);
+  const boundary = iso(startDate + "T00:00:00-07:00");
+  return appointments.filter(a => {
+    if (!isActiveBooking(a)) return false;
+    // When maintenance missed multiple closes, an old charge may still need
+    // a credit followed by a verified reinstatement in a later cycle.
+    if (outstanding.has(a.id) && !a.billingStatusChanges?.some(c => c.to === "cancelled" && c.at >= boundary)) return false;
+    const bookedAt = iso(a.createdAt);
+    if (!bookedAt) return false;
+    const bookedOn = phoenixDate(new Date(bookedAt));
+    return bookedOn >= startDate || closed.some(s => inPeriod(bookedOn, s));
+  });
+}
+
 export function buildBillingStatement({
   period, cycleStartDay = 15, endDateExclusive = nextBillingBoundary(period, cycleStartDay),
-  appointments = [], closedStatements = [], commissionCents = COMMISSION_CENTS, asOf = Date.now(),
+  appointments = [], closedStatements = [], verification = new Map(), jobberAccountId = null, commissionCents = COMMISSION_CENTS, asOf = Date.now(),
 }) {
   const saved = closedStatements.find(statement => statement.period === period);
   if (saved) return saved;
@@ -90,26 +128,16 @@ export function buildBillingStatement({
   if (!requestedCutoff) throw new RangeError("Invalid statement cutoff.");
   const periodEnd = iso(Date.parse(`${endDateExclusive}T00:00:00-07:00`) - 1);
   const cutoff = requestedCutoff < periodEnd ? requestedCutoff : periodEnd;
-  const statement = { period, startDate, endDateExclusive, timezone: "America/Phoenix", asOf: cutoff, commissionCents, lines: [] };
+  const statement = { period, startDate, endDateExclusive, timezone: "America/Phoenix", asOf: cutoff, jobberAccountId,
+    billingBasis: "jobber_completion", commissionCents, lines: [] };
   const previous = closedStatements.filter(s => s.endDateExclusive <= startDate).sort((a, b) => a.startDate.localeCompare(b.startDate));
 
-  // Replay frozen lines: only an actual, outstanding charge can be credited. In particular,
-  // a missing Jobber record or a never-confirmed booking is not evidence of a billable event.
-  const outstanding = new Map();
-  const originalFee = new Map();
-  const previouslyListed = new Set();
-  for (const s of previous) {
-    for (const line of s.lines) {
-      previouslyListed.add(line.appointmentId);
-      if (line.type === "booking") {
-        outstanding.set(line.appointmentId, { line, period: s.period });
-        originalFee.set(line.appointmentId, line.commissionCents);
-      }
-      if (line.type === "credit") outstanding.delete(line.appointmentId);
-    }
-  }
+  const { outstanding, originalFee, cancellations, jobs, legacyNumbers } = billingHistory(previous);
 
-  for (const a of new Map(appointments.filter(a => a?.id).map(a => [a.id, a])).values()) {
+  // Choose a consistent booking if more than one appointment points to the same job.
+  const unique = new Map(appointments.filter(a => a?.id).map(a => [a.id, a]));
+  const ordered = [...unique.values()].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt) || a.id.localeCompare(b.id));
+  for (const a of ordered) {
     const bookedAt = iso(a.createdAt);
     if (!bookedAt || bookedAt > cutoff || a.source !== "ai_bot") continue;
     const bookedOn = phoenixDate(new Date(bookedAt));
@@ -119,26 +147,42 @@ export function buildBillingStatement({
     const cancelledOn = cancelledAt && phoenixDate(new Date(cancelledAt));
     const base = {
       appointmentId: a.id, bookedAt, scheduledAt: iso(a.scheduledAt), customerName: a.customerName || "",
-      service: a.package || "", jobberJobNumber: a.jobber?.jobNumber ?? null, cancelledAt, originalPeriod: period,
+      service: a.package || "", jobberJobNumber: a.jobber?.jobNumber ?? null, jobberJobId: a.jobber?.jobId ?? null,
+      cancelledAt, originalPeriod: period,
     };
     if (status === "cancelled") {
       if (priorCharge) {
         // Use exactly what that closed invoice charged, even after price, rate or customer edits.
         const line = priorCharge.line;
-        statement.lines.push({ ...line, type: "credit", cancelledAt, originalPeriod: priorCharge.period,
+        statement.lines.push({ ...line, type: "credit", verificationStatus: "cancelled", cancelledAt, originalPeriod: priorCharge.period,
           revenueCents: -line.revenueCents || 0, commissionCents: -line.commissionCents || 0 });
-      } else if (!previouslyListed.has(a.id) && (inPeriod(bookedOn, statement) || (cancelledAt && inPeriod(cancelledOn, statement)))) {
+      } else if (!cancellations.has(a.id) && (inPeriod(bookedOn, statement) || (cancelledAt && inPeriod(cancelledOn, statement)))) {
         statement.lines.push({ ...base, type: "cancelled", revenueCents: 0, commissionCents: 0 });
       }
-    } else if (isBillableBooking({ ...a, status }) && !priorCharge) {
+    } else if ((isActiveBooking({ ...a, status }) || status === "action_needed") && !priorCharge) {
       // Also pick up a previously unresolved or reinstated visit once its original cycle is closed.
       if (!inPeriod(bookedOn, statement) && !previous.some(s => inPeriod(bookedOn, s))) continue;
-      statement.lines.push({ ...base, type: "booking", revenueCents: bookingValueCents(a),
-        commissionCents: originalFee.get(a.id) ?? bookingCommissionCents(a, commissionCents) });
+      const check = status === "action_needed" ? null : verification.get(a.id);
+      const completedAt = iso(check?.completedAt);
+      let verificationStatus = check?.status || "unverified";
+      base.jobberJobNumber = check?.jobNumber ?? base.jobberJobNumber;
+      if (verificationStatus === "completed") {
+        if (!base.jobberJobId || !completedAt || completedAt < bookedAt) verificationStatus = "unverified";
+        else if (completedAt > cutoff) verificationStatus = "incomplete";
+        else if (jobs.has(base.jobberJobId) || legacyNumbers.has(String(base.jobberJobNumber))) verificationStatus = "duplicate";
+      }
+      if (verificationStatus === "completed") {
+        jobs.add(base.jobberJobId);
+        statement.lines.push({ ...base, type: "booking", verificationStatus, completedAt, reason: check.reason ?? null,
+          invoiceNumber: check.invoiceNumber ?? null, invoicedOn: check.invoicedOn ?? null,
+          revenueCents: Number.isSafeInteger(check.revenueCents) && check.revenueCents >= 0 ? check.revenueCents : 0,
+          commissionCents: originalFee.get(a.id) ?? bookingCommissionCents(a, commissionCents) });
+      } else if (inPeriod(bookedOn, statement)) {
+        statement.lines.push({ ...base, type: "pending", verificationStatus, reason: check?.reason ?? null, revenueCents: 0, commissionCents: 0 });
+      }
     }
   }
 
-  statement.lines.sort((a, b) => a.bookedAt.localeCompare(b.bookedAt) || a.appointmentId.localeCompare(b.appointmentId));
   const totals = { bookingCount: 0, cancelledCount: 0, creditCount: 0, bookedRevenueCents: 0, creditedRevenueCents: 0,
     netRevenueCents: 0, commissionCents: 0, creditCents: 0, amountDueCents: 0 };
   for (const line of statement.lines) {
@@ -150,7 +194,7 @@ export function buildBillingStatement({
       totals.creditCount++;
       totals.creditedRevenueCents -= line.revenueCents;
       totals.creditCents -= line.commissionCents;
-    } else totals.cancelledCount++;
+    } else if (line.type === "cancelled") totals.cancelledCount++;
   }
   totals.netRevenueCents = totals.bookedRevenueCents - totals.creditedRevenueCents;
   totals.amountDueCents = totals.commissionCents - totals.creditCents;
@@ -167,14 +211,19 @@ function csvText(value) {
 
 export function billingStatementCsv(statement) {
   const dollars = cents => (cents / 100).toFixed(2);
-  const rows = [["Cycle start", "Cycle end (exclusive)", "Item", "Booking reference", "Jobber job number",
-    "Customer", "Service", "Booked at", "Scheduled at", "Cancelled at", "Original invoice cycle", "Job value (USD)", "Commission (USD)"].map(csvText).join(",")];
+  // Retain the exact CSV layout on archived statements issued before verification.
+  const verified = statement.billingBasis === "jobber_completion";
+  const header = ["Cycle start", "Cycle end (exclusive)", "Item", "Booking reference", "Jobber job number",
+    "Customer", "Service", "Booked at", "Scheduled at", "Cancelled at", "Original invoice cycle",
+    ...(verified ? ["Verification", "Completed at", "Invoice #", "Date Invoiced", "Revenue (USD)"] : ["Job value (USD)"]), "Commission (USD)"];
+  const rows = [header.map(csvText).join(",")];
   for (const line of statement.lines) {
     const fields = [statement.startDate, statement.endDateExclusive, line.type, line.appointmentId, line.jobberJobNumber,
       line.customerName, line.service, line.bookedAt, line.scheduledAt, line.cancelledAt, line.originalPeriod];
+    if (verified) fields.push(line.verificationStatus, line.completedAt, line.invoiceNumber, line.invoicedOn);
     rows.push([...fields.map(csvText), dollars(line.revenueCents), dollars(line.commissionCents)].join(","));
   }
-  const summary = [statement.startDate, statement.endDateExclusive, "Total", "", "", "", "", "", "", "", ""];
+  const summary = [statement.startDate, statement.endDateExclusive, "Total", ...Array(header.length - 5).fill("")];
   rows.push([...summary.map(csvText), dollars(statement.totals.netRevenueCents), dollars(statement.totals.amountDueCents)].join(","));
   return rows.join("\r\n") + "\r\n";
 }
