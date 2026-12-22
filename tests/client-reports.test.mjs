@@ -147,6 +147,68 @@ test('Master-only report includes every booked date, accounts for Arizona time a
   assert.equal((await h.generate(range)).status, 409);
 });
 
+test('tester exclusions match the linked job or a corroborated identity and leave operational bookings intact', async t => {
+  const h = await setup(t, { rest: true });
+  const person = { customerName: 'Sample Tester', phone: '+16025550123', phoneVerified: true };
+  const make = (id, clientId, overrides = {}) => {
+    const a = booked(id, { ...person, ...overrides });
+    a.jobber.clientId = clientId;
+    return a;
+  };
+  const seed = make('seed', 'client-test');
+  const rows = [
+    seed,
+    { ...booked('duplicate'), jobber: seed.jobber },
+    make('client', 'client-test', { customerName: '  SAMPLE   tester ', phone: '+16025550124' }),
+    make('phone', 'another-id', { phone: '(602) 555-0123', customerName: 'sample tester' }),
+    make('cancelled', 'client-test', { status: 'cancelled' }),
+    make('family', 'client-test', { customerName: 'Another Person' }),
+    make('namesake', 'client-other', { phone: '+16025550128' }),
+    make('unverified-phone', 'client-different', { phoneVerified: false }),
+  ];
+  for (const [n, a] of rows.entries()) {
+    if (a.jobber !== seed.jobber) a.jobber.jobNumber += n;
+    await h.store.insertAppointment(a);
+    const entry = record(a.jobber.jobId);
+    entry.job.jobNumber = a.jobber.jobNumber;
+    h.records.set(entry.job.id, entry);
+  }
+  await h.store.kvSet('billing:tester:' + seed.id, { accountId, jobId: seed.jobber.jobId });
+  const { data: report, status } = await h.generate(range);
+  assert.equal(status, 201);
+  assert.deepEqual(h.calls.flat().sort(), ['family', 'namesake', 'unverified-phone']);
+  assert.deepEqual(report.rows.map(r => r.jobNumber).sort(), ['8105', '8106', '8107']);
+  assert.deepEqual(report.totals, { listed: 3, billableCount: 3, unverifiedCount: 0, revenueCents: 77457, commissionCents: 3600 });
+  const csv = (await h.get('/csv?id=' + report.id)).data;
+  assert.match(csv, /"Another Person"/);
+  assert.doesNotMatch(csv, /"810[0-4]"|billing:tester|client-test/);
+  assert.equal((await h.store.appointments()).length, rows.length);
+  assert.deepEqual(await h.store.appointment(seed.id), seed);
+});
+
+test('marking a tester retires existing monthly carry and omits the test from email and CSV', async t => {
+  const h = await setup(t);
+  const a = booked('pending-test');
+  await h.store.insertAppointment(a);
+  h.records.set(a.id, record(a.id, null));
+  const plan = await h.plan({ mode: 'monthly', nextRun: daily, email: 'review@example.test' });
+  assert.equal(plan.status, 200);
+  await h.move(daily);
+  assert.equal((await h.cron()).data.report, 'accepted');
+  const key = 'billing:reports:schedule:' + h.scope;
+  assert.deepEqual((await h.store.kvGet(key)).carry, [a.id]);
+  const prior = (await h.get()).data.history[0].id;
+  await h.store.kvSet('billing:tester:' + a.id, { accountId, jobId: a.jobber.jobId });
+  h.records.set(a.id, record(a.id, '2026-10-02T16:00:00Z'));
+  await h.move('2026-10-22');
+  assert.equal((await h.cron()).data.report, 'accepted');
+  assert.deepEqual((await h.store.kvGet(key)).carry, []);
+  assert.equal((await h.get()).data.history[0].totals.listed, 0);
+  assert.equal((await h.get('?id=' + prior)).data.rows[0].status, 'upcoming');
+  assert.match(h.mail[0].reportCsv.content, /Sample pending-test/);
+  assert.doesNotMatch(JSON.stringify(h.mail[1]), /Sample pending-test|A-222|8100/);
+});
+
 test('a recurring month-end run survives February, carries unfinished work once and sends one account-bound CSV per run', async t => {
   const h = await setup(t, { rest: true });
   const email = 'review@example.test';

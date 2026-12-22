@@ -3,6 +3,7 @@ import { billingPeriod, nextBillingBoundary, buildBillingStatement, verification
 import { waitForRequestLock } from './request-lock.mjs';
 import { inOtherAccount } from './jobber-account.mjs';
 import { verifyReportAppointments } from './report-verification.mjs';
+import { reportBookings } from './report-bookings.mjs';
 
 const stateKey = 'billing:cycle';
 const statementKey = period => 'billing:statement:' + period;
@@ -17,8 +18,10 @@ function initialStart(now) {
 export function createBillingLedger({ store, jobber, commissionCents, clock = Date.now }) {
   const readClosed = async () => (await store.db.query("select value from bob.kv where key like 'billing:statement:%' order by key")).map(row => row.value);
   // A tentative insertion can already contain "confirmed" in JSON while SQL still says "confirming".
-  const readAppointments = async account => (await store.db.query("select id, status, data from bob.appointments where data->>'source'='ai_bot'"))
-    .map(({ id, status, data }) => ({ ...data, id, status })).filter(a => !inOtherAccount(a, account));
+  const readAppointments = async account => {
+    const rows = await store.db.query("select id, status, data from bob.appointments where data->>'source'='ai_bot'");
+    return reportBookings(store, rows.map(({ id, status, data }) => ({ ...data, id, status })).filter(a => !inOtherAccount(a, account)));
+  };
 
   async function report({ changeDay, period, currentStatement = false } = {}) {
     if (changeDay !== undefined && (!Number.isInteger(changeDay) || changeDay < 1 || changeDay > 28)) {

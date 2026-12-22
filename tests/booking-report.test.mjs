@@ -70,6 +70,24 @@ function mailer() {
 }
 const reports = (sendgrid) => sendgrid.calls.filter((c) => c.to === "bookings@custom-ais.com");
 
+test("a marked tester can still book but is omitted from new booking emails and running fees", async t => {
+  const sendgrid = mailer();
+  const h = await harness(t, { sendgrid, env: { BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });
+  const first = await h.book("cleaning", contact);
+  const seed = await h.store.appointment(first.data.receipt.id);
+  await h.store.kvSet("billing:tester:" + seed.id, { accountId: seed.jobber.accountId, jobId: seed.jobber.jobId });
+  assert.equal(reports(sendgrid).length, 1);
+  const repeat = await h.book("cleaning", { ...contact, email: "another@example.test" });
+  assert.equal(repeat.status, 201);
+  assert.equal((await h.store.appointment(repeat.data.receipt.id)).status, "confirmed");
+  assert.equal(reports(sendgrid).length, 1, "a repeated test does not trigger another operator report");
+  const other = await h.book("cleaning", { ...contact, name: "Another Person", email: "real@example.test" });
+  assert.equal(other.status, 201);
+  assert.equal(reports(sendgrid).length, 2);
+  assert.match(reports(sendgrid)[1].subject, /booking #1 in .*Another Person/);
+  assert.match(reports(sendgrid)[1].text, /commission \$12 \(1 × \$12\)/);
+});
+
 test("every confirmed ChatDaddy booking emails bookings@custom-ais.com once, numbered in order", async (t) => {
   const sendgrid = mailer();
   const h = await harness(t, { sendgrid, env: { BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });

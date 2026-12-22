@@ -23,6 +23,7 @@ import { sanitizeDiagnostic } from "./integration-status.mjs";
 import { deliverEmailOnce } from "./email-notification.mjs";
 import { notifyBookingOwner } from "./owner-notification.mjs";
 import { BOOKING_REPORT_TO, COMMISSION_CENTS, bookingTotals, bookingReportEmail } from "./booking-report.mjs";
+import { reportBookings } from "./report-bookings.mjs";
 import { createVerification } from "./verification.mjs";
 import { waitForRequestLock } from "./request-lock.mjs";
 import { approvalPolicy } from "./approval-policy.mjs";
@@ -221,8 +222,8 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
     try {
       const to = bookingReportTo();
       if (!to || appointment.source !== "ai_bot" || appointment.status !== "confirmed") return { status: "skipped" };
-      const appointments = await store.appointments();
-      if (appointments.some(a => a.id === appointment.id && a.status === 'cancelled')) return { status: 'skipped' };
+      const appointments = await reportBookings(store, await store.appointments());
+      if (!appointments.some(a => a.id === appointment.id && a.status === 'confirmed')) return { status: 'skipped' };
       const totals = bookingTotals(appointments, appointment, { commissionCents });
       return await deliverEmailOnce({ store, kind: "booking_report", id: appointment.id, to, clock,
         enabled: true, configured: useSendGrid && Boolean(sendgrid?.configured),
@@ -1800,7 +1801,8 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
             scheduledAt: new Date(clock() + 2 * 86_400_000).toISOString(), durationMins: 60, technicianName: "Test Technician",
             concerns: ["This is a test email from the ChatDaddy dashboard. No appointment was booked."],
           };
-          const email = bookingReportEmail(sample, bookingTotals(await store.appointments(), sample, { commissionCents }), c);
+          const appointments = await reportBookings(store, await store.appointments());
+          const email = bookingReportEmail(sample, bookingTotals(appointments, sample, { commissionCents }), c);
           try {
             const r = await sendgrid.sendEmail(to, { ...email, subject: `[TEST] ${email.subject}` });
             await record(req, "booking_report.test", { status: r?.status === "accepted" ? "accepted" : "uncertain" });
