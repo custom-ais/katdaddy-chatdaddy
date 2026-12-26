@@ -1,7 +1,7 @@
 const PREFIX = '/dvswest/booking';
 const ORIGIN = 'https://katdaddy-bookingbot.vercel.app';
 const SECURITY = {
-  'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self'; frame-src ${ORIGIN}; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`,
+  'Content-Security-Policy': `default-src 'none'; script-src 'self' https://www.googletagmanager.com; style-src 'self'; frame-src ${ORIGIN}; img-src 'self' data:; font-src 'self'; connect-src https://www.google-analytics.com https://region1.google-analytics.com https://analytics.google.com; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`,
   'Permissions-Policy': `camera=(), microphone=(), geolocation=(), web-share=(self "${ORIGIN}")`,
   'Referrer-Policy': 'strict-origin',
   'X-Content-Type-Options': 'nosniff',
