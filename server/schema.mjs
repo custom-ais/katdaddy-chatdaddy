@@ -57,6 +57,47 @@ create table if not exists bob.appointments (
 );
 create index if not exists appointments_schedule on bob.appointments (start_ms, end_ms, status);
 
+-- Immutable ChatDaddy booking numbers: one sequence per Arizona billing cycle.
+alter table bob.appointments add column if not exists booking_number integer;
+alter table bob.appointments add column if not exists booking_cycle_start text;
+create unique index if not exists appointments_cycle_booking_number
+  on bob.appointments (booking_cycle_start, booking_number)
+  where booking_number is not null;
+
+create table if not exists bob.booking_counters (
+  scope text primary key,
+  last_number integer not null
+);
+
+create or replace function bob.protect_appointment_booking_number()
+returns trigger
+language plpgsql
+as $fn$
+begin
+  if old.booking_number is not null then
+    new.booking_number := old.booking_number;
+    new.booking_cycle_start := old.booking_cycle_start;
+    if old.data ? 'bookingNumber' then
+      new.data := jsonb_set(coalesce(new.data, '{}'::jsonb), '{bookingNumber}', old.data->'bookingNumber', true);
+    end if;
+    if old.data ? 'bookingWeekNumber' then
+      new.data := jsonb_set(new.data, '{bookingWeekNumber}', old.data->'bookingWeekNumber', true);
+    end if;
+    if old.data ? 'bookingYearNumber' then
+      new.data := jsonb_set(new.data, '{bookingYearNumber}', old.data->'bookingYearNumber', true);
+    end if;
+    if old.data ? 'bookingCycleStart' then
+      new.data := jsonb_set(new.data, '{bookingCycleStart}', old.data->'bookingCycleStart', true);
+    end if;
+  end if;
+  return new;
+end
+$fn$;
+drop trigger if exists appointments_protect_booking_number on bob.appointments;
+create trigger appointments_protect_booking_number
+  before update on bob.appointments
+  for each row execute function bob.protect_appointment_booking_number();
+
 create table if not exists bob.requests (
   id text primary key,
   session text,
@@ -104,7 +145,7 @@ create index if not exists kv_expires on bob.kv (expires);
 
 // Row-level security on, no policies: nothing but the server's own role can read these.
 export const RLS_SQL = [
-  "settings", "sessions", "admins", "holds", "appointments", "requests", "approvals", "events", "audit", "kv",
+  "settings", "sessions", "admins", "holds", "appointments", "requests", "approvals", "events", "audit", "kv", "booking_counters",
   "auth_users", "auth_sessions", "auth_invitations", "auth_audit",
 ]
   .map((t) => `alter table bob.${t} enable row level security;`)
