@@ -1,5 +1,17 @@
 (() => {
   'use strict';
+  const hostname = String(window.location.hostname || '').toLowerCase();
+  const devHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]' || hostname.endsWith('.local');
+  if (!devHost) {
+    window.dataLayer = window.dataLayer || [];
+    window.gtag = function gtag(){ window.dataLayer.push(arguments); };
+    window.gtag('js', new Date());
+    window.gtag('config', 'G-FPL5N6RQ9B');
+    const ga = document.createElement('script');
+    ga.async = true;
+    ga.src = 'https://www.googletagmanager.com/gtag/js?id=G-FPL5N6RQ9B';
+    document.head.appendChild(ga);
+  }
   const ORIGIN = 'https://katdaddy-bookingbot.vercel.app';
   const frame = document.getElementById('booking-frame');
   const loading = document.getElementById('loading');
