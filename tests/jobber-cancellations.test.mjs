@@ -32,6 +32,10 @@ test("Jobber HMAC covers the original bytes; rejects tampering before parsing an
   assert.throws(() => verifyJobberWebhook(incomplete, headers(incomplete), env), { status: 400 });
   const update = body({ ...event, topic: "VISIT_UPDATE" });
   assert.equal(verifyJobberWebhook(update, headers(update), env).topic, "VISIT_UPDATE");
+  for (const topic of ["VISIT_COMPLETE", "JOB_UPDATE", "INVOICE_CREATE", "INVOICE_UPDATE", "INVOICE_DESTROY"]) {
+    const signed = body({ ...event, topic, itemId: topic.startsWith("INVOICE_") ? "invoice-1" : event.itemId });
+    assert.equal(verifyJobberWebhook(signed, headers(signed), env).topic, topic);
+  }
   const unrelated = body({ ...event, topic: "CLIENT_UPDATE" });
   assert.equal(verifyJobberWebhook(unrelated, headers(unrelated), env), null);
 });

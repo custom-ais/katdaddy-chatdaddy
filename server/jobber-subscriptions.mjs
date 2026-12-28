@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { cancellationTopics } from "./jobber-cancellations.mjs";
+import { jobberWebhookTopics } from "./jobber-cancellations.mjs";
 import { phoenixDate } from "../shared/domain.mjs";
 
 const productionOrigin = "https://katdaddy-bookingbot.vercel.app";
@@ -45,8 +45,8 @@ export async function ensureJobberCancellationSubscriptions({ env, store, gql, c
   if (!await store.acquireLease(key, owner, 300)) return { status: "busy" };
   try {
     const today = phoenixDate(new Date(clock())), checked = await store.kvGet(key);
-    if (checked?.url === url && checked.day === today && cancellationTopics.every(topic => checked.topics?.includes(topic))) {
-      return { status: "ready", created: [], reused: [...cancellationTopics], cached: true };
+    if (checked?.url === url && checked.day === today && jobberWebhookTopics.every(topic => checked.topics?.includes(topic))) {
+      return { status: "ready", created: [], reused: [...jobberWebhookTopics], cached: true };
     }
     const found = new Set(), cursors = new Set();
     let cursor = null;
@@ -62,9 +62,9 @@ export async function ensureJobberCancellationSubscriptions({ env, store, gql, c
       if (!cursor || cursors.has(cursor) || cursors.size >= 20) throw new Error("Jobber did not return a complete subscription list.");
       cursors.add(cursor);
     } while (cursor);
-    const reused = cancellationTopics.filter(topic => found.has(topic));
+    const reused = jobberWebhookTopics.filter(topic => found.has(topic));
     const created = [];
-    for (const topic of cancellationTopics.filter(topic => !found.has(topic))) {
+    for (const topic of jobberWebhookTopics.filter(topic => !found.has(topic))) {
       if ((await connectedAccount())?.id !== account.id) throw new Error("The connected Jobber account changed during webhook registration.");
       const result = await gql(create, { input: { topic, url } });
       const payload = result?.webhookSubscriptionCreate;
@@ -74,7 +74,7 @@ export async function ensureJobberCancellationSubscriptions({ env, store, gql, c
       }
       created.push(topic);
     }
-    await store.kvSet(key, { day: today, url, topics: cancellationTopics });
+    await store.kvSet(key, { day: today, url, topics: jobberWebhookTopics });
     return { status: "ready", created, reused };
   } finally {
     await store.releaseLease(key, owner);
