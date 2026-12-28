@@ -4,6 +4,8 @@
 
 The Master Admin can open **Admin → Billing** to see cancellations and the email status for each notice. ChatDaddy sends the notice to the active Master Admin email using the configured SendGrid integration. A repeated Jobber delivery produces one cancellation and one email attempt. An email shown as accepted means SendGrid accepted it for delivery.
 
+Jobber reschedule, completion, and invoice events update `data.jobberStatus` on the linked ChatDaddy booking and can email the same Master Admin. Billing can read that snapshot without a live Jobber round-trip. Completion and invoice classification uses the same `verifyReportAppointments` rules as statements. A second reschedule to a new time sends a new notice; a duplicate delivery of the same time does not.
+
 The billing cycle defaults to the 15th through the 14th in Arizona time. Each ChatDaddy booking appears in the cycle when it was booked. Commission requires verified completion of the linked Jobber job and its visits by the cycle cutoff. Upcoming, unscheduled, incomplete, cancelled and unverified bookings have no charge. A Jobber outage leaves affected bookings unverified. The next run checks outstanding bookings again and includes a late completion once, at its original commission rate, in the first eligible open cycle. Revenue uses issued invoices attributable to the job. A missing or shared invoice contributes no revenue.
 
 If a closed statement already charged for a cancelled booking, the next open statement credits the amount originally charged. This also applies to charges issued under the earlier per-booking policy. Previous statements retain the amounts originally issued.
@@ -12,9 +14,11 @@ Vercel calls `/api/maintenance/billing` daily at 07:05 UTC. Configure a random `
 
 ## Jobber subscriptions
 
-ChatDaddy uses the production `PUBLIC_ORIGIN` setting or the default destination shown here. After saving all four subscriptions in the Jobber Developer Center, set `JOBBER_MANAGED_WEBHOOK_URL` in Vercel production to their exact HTTPS destination, including `/api/jobber/webhook`. With a connected account and an exact match, daily maintenance reports `jobberSubscriptions: "developer_center"`. This records the operator’s configuration and skips account-level registration. To confirm the topics themselves, open the app’s webhook settings in the Developer Center.
+ChatDaddy uses the production `PUBLIC_ORIGIN` setting or the default destination shown here. After saving all nine subscriptions in the Jobber Developer Center, set `JOBBER_MANAGED_WEBHOOK_URL` in Vercel production to their exact HTTPS destination, including `/api/jobber/webhook`. With a connected account and an exact match, daily maintenance reports `jobberSubscriptions: "developer_center"`. This records the operator’s configuration and skips account-level registration. To confirm the topics themselves, open the app’s webhook settings in the Developer Center.
 
-When the setting is absent or points elsewhere, maintenance uses the account API. It reads the connected app account’s subscriptions first and creates only missing topic-and-URL matches. A retry after a partial registration starts by reading Jobber again. Maintenance reports `jobberSubscriptions: "ready"` when the API confirms all four subscriptions.
+When `JOBBER_MANAGED_WEBHOOK_URL` is in `developer_center` mode, add these five topics in the Jobber Developer Center if they are not already registered: `VISIT_COMPLETE`, `JOB_UPDATE`, `INVOICE_CREATE`, `INVOICE_UPDATE`, and `INVOICE_DESTROY`. The original cancellation topics remain required.
+
+When the setting is absent or points elsewhere, maintenance uses the account API. It reads the connected app account’s subscriptions first and creates only missing topic-and-URL matches. A retry after a partial registration starts by reading Jobber again. Maintenance reports `jobberSubscriptions: "ready"` when the API confirms all nine subscriptions.
 
 The checked Jobber schema exposes `webhookSubscriptions` and `webhookSubscriptionCreate`. The installed app’s OAuth permissions determine whether Jobber allows those operations. If Jobber denies access, open **Manage Apps** in the Jobber Developer Center, select the app connected to ChatDaddy, and open its webhook settings. Register each topic with the same HTTPS destination. [Jobber webhook setup](https://developer.getjobber.com/docs/using_jobbers_api/setting_up_webhooks/)
 
@@ -24,8 +28,13 @@ The checked Jobber schema exposes `webhookSubscriptions` and `webhookSubscriptio
 | `VISIT_DESTROY` | `https://katdaddy-bookingbot.vercel.app/api/jobber/webhook` |
 | `JOB_CLOSED` | `https://katdaddy-bookingbot.vercel.app/api/jobber/webhook` |
 | `VISIT_UPDATE` | `https://katdaddy-bookingbot.vercel.app/api/jobber/webhook` |
+| `VISIT_COMPLETE` | `https://katdaddy-bookingbot.vercel.app/api/jobber/webhook` |
+| `JOB_UPDATE` | `https://katdaddy-bookingbot.vercel.app/api/jobber/webhook` |
+| `INVOICE_CREATE` | `https://katdaddy-bookingbot.vercel.app/api/jobber/webhook` |
+| `INVOICE_UPDATE` | `https://katdaddy-bookingbot.vercel.app/api/jobber/webhook` |
+| `INVOICE_DESTROY` | `https://katdaddy-bookingbot.vercel.app/api/jobber/webhook` |
 
-The app needs read access to jobs and visits. Jobber signs each delivery using the app’s existing OAuth client secret. The Vercel production environment must use the matching `JOBBER_CLIENT_SECRET`. The webhook accepts Jobber’s JSON payload and verifies its `X-Jobber-Hmac-SHA256` header against the raw request bytes. [Jobber webhook setup](https://developer.getjobber.com/docs/using_jobbers_api/setting_up_webhooks/)
+The app needs read access to jobs, visits, and invoices. Jobber signs each delivery using the app’s existing OAuth client secret. The Vercel production environment must use the matching `JOBBER_CLIENT_SECRET`. The webhook accepts Jobber’s JSON payload and verifies its `X-Jobber-Hmac-SHA256` header against the raw request bytes. [Jobber webhook setup](https://developer.getjobber.com/docs/using_jobbers_api/setting_up_webhooks/)
 
 ### How a removal is confirmed
 

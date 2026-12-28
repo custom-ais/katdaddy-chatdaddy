@@ -676,6 +676,52 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
     return { accountId: data.account.id, job };
   }
 
+  const missingRecord = message => /not.?found|couldn.?t find|could not find|does(?: not|n.?t) exist/i.test(message || "");
+
+  // Visit webhooks carry the visit ID. Jobber can regenerate that ID on reschedule,
+  // so lifecycle matching falls back to the parent job.
+  async function readVisitJob(visitId) {
+    try {
+      const data = await gql(`query BobVisitJob($id: EncodedId!) {
+        account { id } visit(id: $id) { id startAt endAt job { id } }
+      }`, { id: visitId });
+      if (!data?.account?.id) throw new Error("Jobber returned incomplete visit information.");
+      const visit = data.visit;
+      if (visit == null) return { accountId: data.account.id, visit: null, jobId: null };
+      if (visit.id !== visitId || typeof visit.job?.id !== "string" || !visit.job.id) {
+        throw new Error("Jobber returned incomplete visit information.");
+      }
+      return { accountId: data.account.id, visit, jobId: visit.job.id };
+    } catch (error) {
+      if (missingRecord(error.message)) return { accountId: null, visit: null, jobId: null };
+      throw error;
+    }
+  }
+
+  // Invoice webhooks carry the invoice ID. Destroyed invoices are often gone from
+  // GraphQL; callers then fall back to the stored appointment snapshot.
+  async function readInvoiceJobs(invoiceId) {
+    try {
+      const data = await gql(`query BobInvoiceJobs($id: EncodedId!) {
+        account { id } invoice(id: $id) {
+          id invoiceNumber invoiceStatus issuedDate amounts { total }
+          jobs(first: 25) { nodes { id } pageInfo { hasNextPage } }
+        }
+      }`, { id: invoiceId });
+      if (!data?.account?.id) throw new Error("Jobber returned incomplete invoice information.");
+      const invoice = data.invoice;
+      if (invoice == null) return { accountId: data.account.id, invoice: null, jobIds: [] };
+      if (invoice.id !== invoiceId || !Array.isArray(invoice.jobs?.nodes) || typeof invoice.jobs?.pageInfo?.hasNextPage !== "boolean") {
+        throw new Error("Jobber returned incomplete invoice information.");
+      }
+      if (invoice.jobs.pageInfo.hasNextPage) throw new Error("The Jobber invoice covers more jobs than the automatic match limit.");
+      return { accountId: data.account.id, invoice, jobIds: invoice.jobs.nodes.map(job => job?.id).filter(id => typeof id === "string" && id) };
+    } catch (error) {
+      if (missingRecord(error.message)) return { accountId: null, invoice: null, jobIds: [] };
+      throw error;
+    }
+  }
+
   async function readDeletionAudit(jobId, cursor) {
     const data = await gql(`query BobBookingDeletionAudit($id: EncodedId!, $cursor: String) {
       account { id } jobAuditEvents(first: 50, after: $cursor, filter: {jobId: $id, eventType: "DELETE", sortDirection: DESCENDING}) {
@@ -915,6 +961,8 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
     accountIdentity,
     readReportJobs,
     readCancellationJob,
+    readVisitJob,
+    readInvoiceJobs,
     readDeletionAudit,
     ensureCancellationSubscriptions: expectedOrigin => ensureJobberCancellationSubscriptions({ env, store, gql, connectedAccount, expectedOrigin }),
     connectedAccount,

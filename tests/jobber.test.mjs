@@ -48,6 +48,22 @@ test('cancellation reconciliation queries the connected account, all visit state
   await assert.rejects(h.api.readCancellationJob("JOB"), /incomplete/);
 });
 
+test('visit and invoice lifecycle reads bind the connected account and treat missing destroyed records as empty', async () => {
+  const visit = { id: "VISIT", startAt: "2026-12-03T18:00:00Z", endAt: "2026-12-03T19:00:00Z", job: { id: "JOB" } };
+  const invoice = { id: "INV", invoiceNumber: "9", invoiceStatus: "paid", issuedDate: "2026-12-04", amounts: { total: 10 },
+    jobs: { nodes: [{ id: "JOB" }], pageInfo: { hasNextPage: false } } };
+  const h = harness({
+    BobVisitJob: { account: { id: "A" }, visit },
+    BobInvoiceJobs: { account: { id: "A" }, invoice },
+  });
+  assert.deepEqual(await h.api.readVisitJob("VISIT"), { accountId: "A", visit, jobId: "JOB" });
+  assert.deepEqual(await h.api.readInvoiceJobs("INV"), { accountId: "A", invoice, jobIds: ["JOB"] });
+  h.responses.BobVisitJob = { account: { id: "A" }, visit: null };
+  h.responses.BobInvoiceJobs = { account: { id: "A" }, invoice: null };
+  assert.deepEqual(await h.api.readVisitJob("VISIT"), { accountId: "A", visit: null, jobId: null });
+  assert.deepEqual(await h.api.readInvoiceJobs("INV"), { accountId: "A", invoice: null, jobIds: [] });
+});
+
 test('a user outside the connected account prevents creation mutations', async () => {
   const h = harness();
   await assert.rejects(h.api.createScheduledJob({ ...options, jobberUserId: 'UNKNOWN' }), { code: 'JOBBER_ASSIGNMENT_INVALID' });

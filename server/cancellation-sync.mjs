@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { inspectCancellationSchedule, reviewableJobberCancellation } from './jobber-cancellations.mjs';
+import { cancellationTopics, inspectCancellationSchedule, reviewableJobberCancellation } from './jobber-cancellations.mjs';
+import { applyLifecycleEvent, handlesLifecycleTopic, matchLifecycleAppointments } from './jobber-lifecycle.mjs';
 import { deliverEmailOnce } from './email-notification.mjs';
 import { waitForRequestLock } from './request-lock.mjs';
+const cancellationTopicSet = new Set(cancellationTopics);
 
 const queuePrefix = 'jobber:event:';
 const active = new Set(['confirmed', 'in_progress']);
@@ -101,12 +103,23 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
       if (work?.state !== 'pending' || work.next > clock()) return;
       try {
         const {event} = work;
-        const byVisit = event.topic.startsWith('VISIT_');
-        const candidates = await store.db.query(`select data from bob.appointments where ${byVisit ? 'jobber_visit_id' : 'jobber_job_id'}=$1
-          and data->>'source'='ai_bot' and status in ('confirmed','in_progress')`,[event.itemId]);
-        for (const {data: a} of candidates) await inspectSchedule(a, event);
+        let matched = 0;
+        if (handlesLifecycleTopic(event.topic)) {
+          const lifecycle = await matchLifecycleAppointments({ store, jobber, event });
+          matched += lifecycle.length;
+          for (const appointment of lifecycle) {
+            await applyLifecycleEvent({ store, jobber, sendgrid, env, clock, appointment, event });
+          }
+        }
+        if (cancellationTopicSet.has(event.topic)) {
+          const byVisit = event.topic.startsWith('VISIT_');
+          const candidates = await store.db.query(`select data from bob.appointments where ${byVisit ? 'jobber_visit_id' : 'jobber_job_id'}=$1
+            and data->>'source'='ai_bot' and status in ('confirmed','in_progress')`,[event.itemId]);
+          matched += candidates.length;
+          for (const {data: a} of candidates) await inspectSchedule(a, event);
+        }
         // Give a just-created Jobber record time to acquire its local IDs.
-        if (!candidates.length && !work.attempts && clock() - work.received < 60_000) {
+        if (!matched && !work.attempts && clock() - work.received < 60_000) {
           await store.kvSet(key,{...work,attempts:1,next:clock()+60_000});
         } else await store.kvSet(key,{state:'done'}, 30 * 86400);
       } catch {

@@ -1,7 +1,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 export const cancellationTopics = Object.freeze(["JOB_DESTROY", "VISIT_DESTROY", "JOB_CLOSED", "VISIT_UPDATE"]);
-const topics = new Set(cancellationTopics);
+export const lifecycleTopics = Object.freeze(["VISIT_COMPLETE", "JOB_UPDATE", "INVOICE_CREATE", "INVOICE_UPDATE", "INVOICE_DESTROY"]);
+export const jobberWebhookTopics = Object.freeze([...cancellationTopics, ...lifecycleTopics]);
+const topics = new Set(jobberWebhookTopics);
+const cancellationTopicSet = new Set(cancellationTopics);
 const badRequest = (status, message) => Object.assign(new Error(message), { status });
 const validId = value => typeof value === "string" && value.length <= 512 && /^\S+$/.test(value);
 const isoTime = value => {
@@ -104,7 +107,7 @@ async function readAuditEvidence(jobber, appointment, jobExists) {
 
 /** Resolve only the exact object in the account the booking belongs to. Provider errors are retryable. */
 export async function cancellationDecision(jobber, event, appointment) {
-  if (!eligible(appointment) || !topics.has(event?.topic) || event.topic === "VISIT_UPDATE" || event.accountId !== appointment.jobber.accountId) return null;
+  if (!eligible(appointment) || !cancellationTopicSet.has(event?.topic) || event.topic === "VISIT_UPDATE" || event.accountId !== appointment.jobber.accountId) return null;
   const expected = event.topic === "VISIT_DESTROY" ? appointment.jobber.visitId : appointment.jobber.jobId;
   if (event.itemId !== expected) return null;
   if (event.topic === "JOB_DESTROY") {
