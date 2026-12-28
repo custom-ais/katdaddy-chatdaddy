@@ -1,19 +1,19 @@
 // The Custom-AIs booking report: one email per confirmed ChatDaddy booking with running counts,
-// revenue and commission for the week, month and year (Arizona time).
+// revenue and commission for the week, billing cycle and year (Arizona time).
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bookingTotals, bookingReportEmail, BOOKING_REPORT_TO, COMMISSION_CENTS } from "../server/booking-report.mjs";
+import { bookingTotals, bookingReportEmail, billingCycleLabel, BOOKING_REPORT_TO, COMMISSION_CENTS } from "../server/booking-report.mjs";
 import { harness, contact } from "./helpers.mjs";
 
 const appt = (id, createdAt, price, extra = {}) => ({ id, createdAt, price, source: "ai_bot", status: "confirmed", ...extra });
 
-test("counts, revenue and commission follow Arizona weeks (Monday start), months and years", () => {
+test("counts, revenue and commission follow Arizona weeks (Monday start), billing cycles and years", () => {
   assert.equal(BOOKING_REPORT_TO, "bookings@custom-ais.com");
   assert.equal(COMMISSION_CENTS, 1200);
   const list = [
-    appt("A", "2026-10-30T18:00:00Z", 179), // Fri Oct 30: last month, same year
-    appt("B", "2026-11-02T06:30:00Z", 299), // Sun Nov 1, 11:30 PM Arizona: previous week, this month
+    appt("A", "2026-10-30T18:00:00Z", 179), // Fri Oct 30: same billing cycle (Oct 15 – Nov 14), same year
+    appt("B", "2026-11-02T06:30:00Z", 299), // Sun Nov 1, 11:30 PM Arizona: previous week, this cycle
     appt("C", "2026-11-03T17:00:00Z", 224), // Tue Nov 3
     appt("X1", "2026-11-03T18:00:00Z", 500, { status: "failed" }),
     appt("X2", "2026-11-03T18:00:00Z", 500, { status: "cancelled" }),
@@ -26,11 +26,83 @@ test("counts, revenue and commission follow Arizona weeks (Monday start), months
   const t = bookingTotals(list, list.find((a) => a.id === "D"));
   assert.equal(t.weekStart, "2026-11-02");
   assert.deepEqual(t.week, { number: 2, revenueCents: 22400 + 34900, commissionCents: 2400 }, "C and D; B was Sunday night in Arizona");
-  assert.deepEqual(t.month, { number: 3, revenueCents: 29900 + 22400 + 34900, commissionCents: 3600 });
+  assert.equal(t.cycleStart, "2026-10-15");
+  assert.equal(t.cycleEndExclusive, "2026-11-15");
+  assert.equal(t.cycleLabel, "Oct 15 – Nov 14");
+  assert.deepEqual(t.month, { number: 4, revenueCents: 17900 + 29900 + 22400 + 34900, commissionCents: 4800 });
   assert.deepEqual(t.year, { number: 4, revenueCents: 17900 + 29900 + 22400 + 34900, commissionCents: 4800 });
   assert.equal(t.jobCents, 34900);
   assert.equal(t.yearLabel, "2026");
-  assert.equal(bookingTotals(list, list.find((a) => a.id === "D"), { commissionCents: 1500 }).month.commissionCents, 4500);
+  assert.equal(bookingTotals(list, list.find((a) => a.id === "D"), { commissionCents: 1500 }).month.commissionCents, 6000);
+});
+
+test("billing-cycle totals count the 14th in the closing cycle and restart at #1 on the 15th", () => {
+  const list = [
+    appt("prev", "2026-11-20T18:00:00Z", 179),
+    appt("close", "2026-12-14T18:00:00Z", 224), // Dec 14 Arizona: last day of Nov 15 – Dec 14
+    appt("open", "2026-12-15T18:00:00Z", 349), // Dec 15 Arizona: first day of Dec 15 – Jan 14
+  ];
+  const closing = bookingTotals(list, list.find((a) => a.id === "close"));
+  assert.equal(closing.cycleStart, "2026-11-15");
+  assert.equal(closing.cycleLabel, "Nov 15 – Dec 14");
+  assert.deepEqual(closing.month, { number: 2, revenueCents: 17900 + 22400, commissionCents: 2400 });
+  const opening = bookingTotals(list, list.find((a) => a.id === "open"));
+  assert.equal(opening.cycleStart, "2026-12-15");
+  assert.equal(opening.cycleLabel, "Dec 15 – Jan 14");
+  assert.deepEqual(opening.month, { number: 1, revenueCents: 34900, commissionCents: 1200 });
+  assert.equal(opening.week.number, closing.week.number + 1, "week totals stay Monday-start and keep counting across the cycle boundary");
+  assert.equal(opening.year.number, 3);
+});
+
+test("the billing cycle crosses the year boundary from Dec 15 through Jan 14", () => {
+  const list = [
+    appt("dec", "2026-12-20T18:00:00Z", 179),
+    appt("jan", "2027-01-10T18:00:00Z", 224),
+    appt("next", "2027-01-15T18:00:00Z", 349),
+  ];
+  const t = bookingTotals(list, list.find((a) => a.id === "jan"));
+  assert.equal(t.cycleStart, "2026-12-15");
+  assert.equal(t.cycleEndExclusive, "2027-01-15");
+  assert.equal(t.cycleLabel, "Dec 15 – Jan 14");
+  assert.equal(billingCycleLabel("2027-01-14T18:00:00Z"), "Dec 15 – Jan 14");
+  assert.deepEqual(t.month, { number: 2, revenueCents: 17900 + 22400, commissionCents: 2400 });
+  assert.equal(t.year.number, 1, "January bookings start a new calendar year");
+  const next = bookingTotals(list, list.find((a) => a.id === "next"));
+  assert.equal(next.cycleLabel, "Jan 15 – Feb 14");
+  assert.equal(next.month.number, 1);
+});
+
+test("Arizona midnight, not UTC midnight, opens the next billing cycle", () => {
+  const list = [
+    appt("late", "2026-12-15T06:30:00Z", 179), // Dec 14, 11:30 PM Arizona; already Dec 15 in UTC
+    appt("eve", "2026-12-15T06:59:59Z", 224), // last Arizona millisecond of Dec 14
+    appt("midnight", "2026-12-15T07:00:00Z", 349), // Dec 15, 12:00 AM Arizona
+  ];
+  const late = bookingTotals(list, list.find((a) => a.id === "late"));
+  assert.equal(late.cycleStart, "2026-11-15");
+  assert.equal(late.cycleLabel, "Nov 15 – Dec 14");
+  assert.equal(late.month.number, 1);
+  const eve = bookingTotals(list, list.find((a) => a.id === "eve"));
+  assert.equal(eve.cycleStart, "2026-11-15");
+  assert.deepEqual(eve.month, { number: 2, revenueCents: 17900 + 22400, commissionCents: 2400 });
+  const midnight = bookingTotals(list, list.find((a) => a.id === "midnight"));
+  assert.equal(midnight.cycleStart, "2026-12-15");
+  assert.equal(midnight.cycleLabel, "Dec 15 – Jan 14");
+  assert.deepEqual(midnight.month, { number: 1, revenueCents: 34900, commissionCents: 1200 });
+  assert.equal(midnight.year.number, 3);
+});
+
+test("a stored cycle start day other than 15 is used for booking-cycle totals", () => {
+  const list = [
+    appt("before", "2026-09-19T18:00:00Z", 179),
+    appt("start", "2026-09-20T18:00:00Z", 224),
+    appt("later", "2026-09-21T18:00:00Z", 349),
+  ];
+  const t = bookingTotals(list, list.find((a) => a.id === "later"), { cycleStartDay: 20 });
+  assert.equal(t.cycleStartDay, 20);
+  assert.equal(t.cycleStart, "2026-09-20");
+  assert.equal(t.cycleLabel, "Sep 20 – Oct 19");
+  assert.deepEqual(t.month, { number: 2, revenueCents: 22400 + 34900, commissionCents: 2400 });
 });
 
 test("the report email has the counts, commission, revenue, job and customer", () => {
@@ -43,9 +115,9 @@ test("the report email has the counts, commission, revenue, job and customer", (
   };
   const totals = { commissionCents: 1200, jobCents: 22400, weekStart: "2026-11-02", yearLabel: "2026", week: { number: 2, revenueCents: 57300, commissionCents: 2400 }, month: { number: 3, revenueCents: 87200, commissionCents: 3600 }, year: { number: 40, revenueCents: 812300, commissionCents: 48000 } };
   const { subject, html, text } = bookingReportEmail(a, totals, { businessName: "Dryer Vent Squad West Valley" });
-  assert.equal(subject, "ChatDaddy booking #3 in November: Jane <Doe> · Premium 1-2-3 See-It-Clean ($224)");
+  assert.equal(subject, "ChatDaddy booking #3 in Oct 15 – Nov 14: Jane <Doe> · Premium 1-2-3 See-It-Clean ($224)");
   for (const body of [text, html]) {
-    assert.match(body, /\$872/, "the month's running revenue");
+    assert.match(body, /\$872/, "the billing cycle's running revenue");
     assert.match(body, /DVS-TEST1/);
     assert.match(body, /Tuesday, Nov 10, 2026 · 10:00 AM \(arrival window 9:30–10:30 AM\) · Arizona time/);
     assert.match(body, /#101/);
@@ -56,12 +128,36 @@ test("the report email has the counts, commission, revenue, job and customer", (
     assert.match(body, /Stacked Washer\/Dryer Setup/);
   }
   assert.match(text, /This week \(from Nov 2\): booking #2 · booked value \$573 · estimated commission \$24/);
-  assert.match(text, /November: booking #3 · booked value \$872 · estimated commission \$36 \(3 × \$12\)/);
+  assert.match(text, /Oct 15 – Nov 14: booking #3 · booked value \$872 · estimated commission \$36 \(3 × \$12\)/);
   assert.match(text, /2026: booking #40 · booked value \$8,123 · estimated commission \$480/);
   assert.match(text, /Job value: \$224/);
+  assert.match(html, /Oct 15 – Nov 14/);
+  assert.match(html, /Oct 15 – Nov 14 so far:/);
   assert.match(html, /3 × \$12 = \$36/);
   assert.match(html, /Jane &lt;Doe&gt;/, "customer text is escaped in HTML");
   assert.doesNotMatch(html, /Jane <Doe>/);
+  assert.doesNotMatch(subject, /November/);
+  assert.doesNotMatch(html, /November/);
+  assert.doesNotMatch(text, /November/);
+});
+
+test("the report email labels a year-boundary cycle as Dec 15 – Jan 14 and keeps week and year totals", () => {
+  const a = {
+    id: "DVS-YEAR", createdAt: "2027-01-10T18:00:00Z", price: 179, source: "ai_bot", status: "confirmed",
+    customerName: "Year Boundary", phone: "6235550100", email: "year@example.test", address: "100 W Test St", city: "Buckeye", zip: "85326",
+    package: "Premium 1-2-3 See-It-Clean", scheduledAt: "2027-01-20T17:00:00Z",
+  };
+  const totals = bookingTotals([a], a);
+  const { subject, html, text } = bookingReportEmail(a, totals);
+  assert.equal(subject, "ChatDaddy booking #1 in Dec 15 – Jan 14: Year Boundary · Premium 1-2-3 See-It-Clean ($179)");
+  assert.match(html, /Week of Jan 4/);
+  assert.match(html, />Dec 15 – Jan 14</);
+  assert.match(html, /Dec 15 – Jan 14 so far:/);
+  assert.match(html, />2027</);
+  assert.match(text, /This week \(from Jan 4\): booking #1 · booked value \$179 · estimated commission \$12/);
+  assert.match(text, /Dec 15 – Jan 14: booking #1 · booked value \$179 · estimated commission \$12 \(1 × \$12\)/);
+  assert.match(text, /2027: booking #1 · booked value \$179 · estimated commission \$12/);
+  assert.doesNotMatch(subject + html + text, /January|December/);
 });
 
 function mailer() {
@@ -97,8 +193,10 @@ test("every confirmed ChatDaddy booking emails bookings@custom-ais.com once, num
   assert.equal(second.status, 201, JSON.stringify(second.data));
   const sent = reports(sendgrid);
   assert.equal(sent.length, 2, "the default recipient is bookings@custom-ais.com");
-  assert.match(sent[0].subject, /^ChatDaddy booking #1 in /);
-  assert.match(sent[1].subject, /^ChatDaddy booking #2 in .*Second Customer/);
+  assert.match(sent[0].subject, /^ChatDaddy booking #1 in Sep 15 – Oct 14:/);
+  assert.match(sent[1].subject, /^ChatDaddy booking #2 in Sep 15 – Oct 14:.*Second Customer/);
+  assert.match(sent[1].html, /Sep 15 – Oct 14 so far:/);
+  assert.match(sent[1].text, /Sep 15 – Oct 14: booking #2/);
   assert.match(sent[1].text, /commission \$24 \(2 × \$12\)/);
   assert.match(sent[1].text, /Only jobs verified complete in Jobber count toward billing/);
   assert.doesNotMatch(sent[1].text, /billable bookings|net commission/);
@@ -106,6 +204,18 @@ test("every confirmed ChatDaddy booking emails bookings@custom-ais.com once, num
   assert.match(sent[1].text, /booked value \$358/, "running revenue: two $179 cleanings");
   const kv = await h.store.kvGet(`email-notification:booking_report:${second.data.receipt.id}`);
   assert.equal(kv.status, "accepted");
+});
+
+test("booking reports use billing:cycle.cycleStartDay and default to the 15th", async (t) => {
+  const sendgrid = mailer();
+  const h = await harness(t, { sendgrid, env: { BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });
+  await h.store.kvSet("billing:cycle", { version: 1, cycleStartDay: 20, start: "2026-09-20", end: "2026-10-20" });
+  assert.equal((await h.book("cleaning", { ...contact, email: "cycle@example.test" })).status, 201);
+  const [mail] = reports(sendgrid);
+  assert.match(mail.subject, /^ChatDaddy booking #1 in Sep 20 – Oct 19:/);
+  assert.match(mail.html, /Sep 20 – Oct 19 so far:/);
+  assert.match(mail.text, /Sep 20 – Oct 19: booking #1/);
+  assert.equal((await h.store.kvGet("billing:cycle")).cycleStartDay, 20, "sending the report does not rewrite the billing cycle");
 });
 
 test("office-entered appointments don't send the report, and BOOKING_REPORT_EMAIL can change or stop it", async (t) => {
@@ -159,7 +269,7 @@ test("only the Master Admin can send a test report, and it says whether SendGrid
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.deepEqual(r.data, { status: "accepted", to: "bookings@custom-ais.com" });
   const [mail] = reports(sendgrid);
-  assert.match(mail.subject, /^\[TEST\] ChatDaddy booking #1 in /);
+  assert.match(mail.subject, /^\[TEST\] ChatDaddy booking #1 in Sep 15 – Oct 14:/);
   assert.match(mail.text, /No appointment was booked/);
   assert.equal((await h.store.appointments()).length, 0, "a test books nothing");
 

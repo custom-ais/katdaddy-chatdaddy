@@ -1,12 +1,14 @@
 // The Custom-AIs booking report: one email to the ChatDaddy operator for every booking BOB makes,
 // with the customer, the job, its quoted value, running counts and estimated commission for the
-// week, month and year (Arizona time).
+// week, billing cycle and year (Arizona time).
 
 import { money, windowLabel } from "../shared/domain.mjs";
+import { billingPeriod, nextBillingBoundary } from "./billing-statement.mjs";
 
 export const BOOKING_REPORT_TO = "bookings@custom-ais.com";
 export const COMMISSION_CENTS = 1200; // per verified completion
 const TZ = "America/Phoenix";
+const DEFAULT_CYCLE_START_DAY = 15;
 // Bookings that count: made by ChatDaddy and on the schedule (not failed, cancelled or still unresolved).
 const ACTIVE = new Set(["confirmed", "in_progress", "completed"]);
 
@@ -16,28 +18,46 @@ export const isActiveBooking = (a) => a?.source === "ai_bot" && ACTIVE.has(a.sta
 export const bookingCommissionCents = (a, fallback = COMMISSION_CENTS) =>
   Number.isSafeInteger(a?.bookedCommissionCents) && a.bookedCommissionCents >= 0 ? a.bookedCommissionCents : fallback;
 
-/** Arizona calendar keys for a time: day, Monday-start week, month and year. */
-function periods(ms) {
+const cycleStartDayOf = (value) => Number.isInteger(value) && value >= 1 && value <= 28 ? value : DEFAULT_CYCLE_START_DAY;
+const shortDate = (ymd) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" }).format(Date.parse(`${ymd}T12:00:00Z`));
+
+/** Inclusive Arizona billing-cycle label, e.g. "Dec 15 – Jan 14". */
+export function billingCycleLabel(createdAt, cycleStartDay = DEFAULT_CYCLE_START_DAY) {
+  const day = cycleStartDayOf(cycleStartDay);
+  const start = billingPeriod(createdAt, day);
+  const lastDay = new Date(Date.parse(`${nextBillingBoundary(start, day)}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  return `${shortDate(start)} – ${shortDate(lastDay)}`;
+}
+
+/** Arizona keys for a time: Monday-start week, billing-cycle start, and calendar year. */
+function periods(ms, cycleStartDay = DEFAULT_CYCLE_START_DAY) {
   const [y, m, d] = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(ms).split("-").map(Number);
   const day = new Date(Date.UTC(y, m - 1, d));
   const monday = new Date(day.getTime() - ((day.getUTCDay() + 6) % 7) * 86_400_000);
-  return { week: monday.toISOString().slice(0, 10), month: `${y}-${String(m).padStart(2, "0")}`, year: String(y) };
+  return { week: monday.toISOString().slice(0, 10), month: billingPeriod(ms, cycleStartDayOf(cycleStartDay)), year: String(y) };
 }
 
 /**
- * Where this booking falls: its number in the week, month and year, and the running revenue and
+ * Where this booking falls: its number in the week, billing cycle and year, and the running revenue and
  * commission up to and including it. Ordered by when each booking was made.
  */
-export function bookingTotals(appointments, appt, { commissionCents = COMMISSION_CENTS } = {}) {
+export function bookingTotals(appointments, appt, { commissionCents = COMMISSION_CENTS, cycleStartDay = DEFAULT_CYCLE_START_DAY } = {}) {
   const at = Date.parse(appt.createdAt);
-  const mine = periods(at);
+  const day = cycleStartDayOf(cycleStartDay);
+  const mine = periods(at, day);
   // An appointment in the store can already be cancelled when an older copy reaches the mailer.
   const byId = new Map([[appt.id, appt], ...(appointments || []).filter(Boolean).map(a => [a.id, a])]);
   // Up to and including this booking; bookings made at the same moment count together.
   const upToThis = [...byId.values()].filter((a) => isActiveBooking(a) && Date.parse(a.createdAt) <= at);
-  const out = { commissionCents: bookingCommissionCents(appt, commissionCents), jobCents: bookingValueCents(appt), weekStart: mine.week, yearLabel: mine.year };
+  const cycleStart = mine.month;
+  const cycleEndExclusive = nextBillingBoundary(cycleStart, day);
+  const out = {
+    commissionCents: bookingCommissionCents(appt, commissionCents), jobCents: bookingValueCents(appt),
+    weekStart: mine.week, yearLabel: mine.year, cycleStartDay: day, cycleStart, cycleEndExclusive,
+    cycleLabel: billingCycleLabel(at, day),
+  };
   for (const key of ["week", "month", "year"]) {
-    const same = upToThis.filter((a) => periods(Date.parse(a.createdAt))[key] === mine[key]);
+    const same = upToThis.filter((a) => periods(Date.parse(a.createdAt), day)[key] === mine[key]);
     out[key] = { number: same.length, revenueCents: same.reduce((n, a) => n + bookingValueCents(a), 0), commissionCents: same.reduce((n, a) => n + bookingCommissionCents(a, commissionCents), 0) };
     if (key === "month" && same.some(a => bookingCommissionCents(a, commissionCents) !== out.commissionCents)) out.monthRatesVary = true;
   }
@@ -52,7 +72,7 @@ const PROPERTY_LABELS = { hasDryer: "Dryer installed", recentService: "New/servi
 export function bookingReportEmail(appt, totals, config = {}) {
   const t = totals;
   const items = appt.lineItems?.length ? appt.lineItems.map((l) => [l.name, l.cents]) : [[appt.package, t.jobCents]];
-  const monthName = new Intl.DateTimeFormat("en-US", { timeZone: TZ, month: "long" }).format(Date.parse(appt.createdAt));
+  const cycleLabel = t.cycleLabel || billingCycleLabel(Date.parse(appt.createdAt), t.cycleStartDay);
   const weekLabel = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" }).format(Date.parse(`${t.weekStart}T12:00:00Z`));
   const job = [
     ["Service", appt.package],
@@ -79,7 +99,7 @@ export function bookingReportEmail(appt, totals, config = {}) {
     ["Concerns", (appt.concerns || []).join(" | ")],
   ].filter(([, v]) => v && String(v).trim());
 
-  const subject = `ChatDaddy booking #${t.month.number} in ${monthName}: ${appt.customerName} · ${appt.package} (${money(t.jobCents)})`;
+  const subject = `ChatDaddy booking #${t.month.number} in ${cycleLabel}: ${appt.customerName} · ${appt.package} (${money(t.jobCents)})`;
   const monthCalculation = t.monthRatesVary ? "" : `${t.month.number} × ${money(t.commissionCents)}`;
   const estimateNote = "Booking totals are estimates. Only jobs verified complete in Jobber count toward billing.";
 
@@ -99,10 +119,10 @@ export function bookingReportEmail(appt, totals, config = {}) {
 <div style="font-size:15px;color:#cbd5e1;margin-top:4px">${esc(appt.package)} · <b style="color:#fff">${money(t.jobCents)}</b></div></td></tr>
 <tr><td style="padding:16px 20px 4px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
 ${stat(`Week of ${weekLabel}`, t.week.number, t.week.revenueCents, t.week.commissionCents)}
-${stat(monthName, t.month.number, t.month.revenueCents, t.month.commissionCents)}
+${stat(cycleLabel, t.month.number, t.month.revenueCents, t.month.commissionCents)}
 ${stat(t.yearLabel, t.year.number, t.year.revenueCents, t.year.commissionCents)}
 </tr></table>
-<div style="font-size:13px;color:#475569;padding:6px 6px 0">Estimated commission for this booking: ${money(t.commissionCents)}. ${monthName} so far: <b>${monthCalculation ? monthCalculation + " = " : ""}${money(t.month.commissionCents)}</b>.</div></td></tr>
+<div style="font-size:13px;color:#475569;padding:6px 6px 0">Estimated commission for this booking: ${money(t.commissionCents)}. ${cycleLabel} so far: <b>${monthCalculation ? monthCalculation + " = " : ""}${money(t.month.commissionCents)}</b>.</div></td></tr>
 <tr><td style="padding:0 26px 26px;font-size:14px;line-height:1.5">
 <p>${estimateNote}</p>
 ${head("Job")}${table(job)}
@@ -117,7 +137,7 @@ ${home.length ? `${head("Home details")}${table(home)}` : ""}
     `New ChatDaddy booking: ${appt.customerName} · ${appt.package} · ${money(t.jobCents)}`,
     "",
     `This week (from ${weekLabel}): booking #${t.week.number} · booked value ${money(t.week.revenueCents)} · estimated commission ${money(t.week.commissionCents)}`,
-    `${monthName}: booking #${t.month.number} · booked value ${money(t.month.revenueCents)} · estimated commission ${money(t.month.commissionCents)}${monthCalculation ? ` (${monthCalculation})` : ""}`,
+    `${cycleLabel}: booking #${t.month.number} · booked value ${money(t.month.revenueCents)} · estimated commission ${money(t.month.commissionCents)}${monthCalculation ? ` (${monthCalculation})` : ""}`,
     `${t.yearLabel}: booking #${t.year.number} · booked value ${money(t.year.revenueCents)} · estimated commission ${money(t.year.commissionCents)}`,
     estimateNote,
     "",

@@ -218,13 +218,17 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
   const billing = createBillingLedger({ store, jobber, commissionCents, clock });
   const reports = createClientReports({ store, jobber, commissionCents, clock, emailReady, deliverEmail, cronReady: Boolean(env.CRON_SECRET) });
   const jobberSync = cancellationSync || createCancellationSync({ store, jobber, sendgrid, env, clock });
+  const bookingCycleStartDay = async () => {
+    const day = (await store.kvGet("billing:cycle"))?.cycleStartDay;
+    return Number.isInteger(day) ? day : 15;
+  };
   const sendBookingReport = async (appointment, config) => {
     try {
       const to = bookingReportTo();
       if (!to || appointment.source !== "ai_bot" || appointment.status !== "confirmed") return { status: "skipped" };
       const appointments = await reportBookings(store, await store.appointments());
       if (!appointments.some(a => a.id === appointment.id && a.status === 'confirmed')) return { status: 'skipped' };
-      const totals = bookingTotals(appointments, appointment, { commissionCents });
+      const totals = bookingTotals(appointments, appointment, { commissionCents, cycleStartDay: await bookingCycleStartDay() });
       return await deliverEmailOnce({ store, kind: "booking_report", id: appointment.id, to, clock,
         enabled: true, configured: useSendGrid && Boolean(sendgrid?.configured),
         message: bookingReportEmail(appointment, totals, config),
@@ -1802,7 +1806,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
             concerns: ["This is a test email from the ChatDaddy dashboard. No appointment was booked."],
           };
           const appointments = await reportBookings(store, await store.appointments());
-          const email = bookingReportEmail(sample, bookingTotals(appointments, sample, { commissionCents }), c);
+          const email = bookingReportEmail(sample, bookingTotals(appointments, sample, { commissionCents, cycleStartDay: await bookingCycleStartDay() }), c);
           try {
             const r = await sendgrid.sendEmail(to, { ...email, subject: `[TEST] ${email.subject}` });
             await record(req, "booking_report.test", { status: r?.status === "accepted" ? "accepted" : "uncertain" });
