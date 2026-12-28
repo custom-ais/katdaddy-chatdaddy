@@ -226,12 +226,14 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
     try {
       const to = bookingReportTo();
       if (!to || appointment.source !== "ai_bot" || appointment.status !== "confirmed") return { status: "skipped" };
+      const stored = await store.appointment(appointment.id);
+      const current = stored ? { ...appointment, ...stored, status: stored.status || appointment.status } : appointment;
       const appointments = await reportBookings(store, await store.appointments());
-      if (!appointments.some(a => a.id === appointment.id && a.status === 'confirmed')) return { status: 'skipped' };
-      const totals = bookingTotals(appointments, appointment, { commissionCents, cycleStartDay: await bookingCycleStartDay() });
-      return await deliverEmailOnce({ store, kind: "booking_report", id: appointment.id, to, clock,
+      if (!appointments.some(a => a.id === current.id && a.status === 'confirmed')) return { status: 'skipped' };
+      const totals = bookingTotals(appointments, current, { commissionCents, cycleStartDay: await bookingCycleStartDay() });
+      return await deliverEmailOnce({ store, kind: "booking_report", id: current.id, to, clock,
         enabled: true, configured: useSendGrid && Boolean(sendgrid?.configured),
-        message: bookingReportEmail(appointment, totals, config),
+        message: bookingReportEmail(current, totals, config),
         sendEmail: async ({ to: recipient, ...content }) => sendgrid.sendEmail(recipient, content),
       });
     } catch { return { status: "failed_or_uncertain", reason: "report_unavailable" }; }

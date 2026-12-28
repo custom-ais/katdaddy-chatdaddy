@@ -180,8 +180,30 @@ test("a marked tester can still book but is omitted from new booking emails and 
   const other = await h.book("cleaning", { ...contact, name: "Another Person", email: "real@example.test" });
   assert.equal(other.status, 201);
   assert.equal(reports(sendgrid).length, 2);
-  assert.match(reports(sendgrid)[1].subject, /booking #1 in .*Another Person/);
+  assert.match(reports(sendgrid)[1].subject, /booking #3 in .*Another Person/);
   assert.match(reports(sendgrid)[1].text, /commission \$12 \(1 × \$12\)/);
+});
+
+test("persisted booking numbers stay put after an earlier booking is cancelled or excluded", async (t) => {
+  const sendgrid = mailer();
+  const h = await harness(t, { sendgrid, env: { BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });
+  const first = await h.book("cleaning", { ...contact, email: "one@example.test" });
+  const second = await h.book("cleaning", { ...contact, name: "Second Customer", email: "two@example.test" });
+  assert.equal(first.status, 201, JSON.stringify(first.data));
+  assert.equal(second.status, 201, JSON.stringify(second.data));
+  const cancelled = await h.store.appointment(first.data.receipt.id);
+  cancelled.status = "cancelled";
+  cancelled.revision = (cancelled.revision ?? 0) + 1;
+  await h.store.updateAppointment(cancelled, cancelled.revision - 1);
+  const third = await h.book("cleaning", { ...contact, name: "Third Customer", email: "three@example.test" });
+  assert.equal(third.status, 201, JSON.stringify(third.data));
+  const sent = reports(sendgrid);
+  assert.equal(sent.length, 3);
+  assert.match(sent[2].subject, /^ChatDaddy booking #3 in Sep 15 – Oct 14:.*Third Customer/);
+  assert.match(sent[2].text, /Sep 15 – Oct 14: booking #3/);
+  assert.equal((await h.store.appointment(first.data.receipt.id)).bookingNumber, 1);
+  assert.equal((await h.store.appointment(second.data.receipt.id)).bookingNumber, 2);
+  assert.equal((await h.store.appointment(third.data.receipt.id)).bookingNumber, 3);
 });
 
 test("every confirmed ChatDaddy booking emails bookings@custom-ais.com once, numbered in order", async (t) => {

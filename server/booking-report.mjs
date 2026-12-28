@@ -61,6 +61,11 @@ export function bookingTotals(appointments, appt, { commissionCents = COMMISSION
     out[key] = { number: same.length, revenueCents: same.reduce((n, a) => n + bookingValueCents(a), 0), commissionCents: same.reduce((n, a) => n + bookingCommissionCents(a, commissionCents), 0) };
     if (key === "month" && same.some(a => bookingCommissionCents(a, commissionCents) !== out.commissionCents)) out.monthRatesVary = true;
   }
+  out.monthActiveCount = out.month.number;
+  const persisted = (value) => Number.isSafeInteger(value) && value > 0 ? value : null;
+  if (persisted(appt.bookingWeekNumber)) out.week.number = appt.bookingWeekNumber;
+  if (persisted(appt.bookingNumber)) out.month.number = appt.bookingNumber;
+  if (persisted(appt.bookingYearNumber)) out.year.number = appt.bookingYearNumber;
   return out;
 }
 
@@ -100,7 +105,8 @@ export function bookingReportEmail(appt, totals, config = {}) {
   ].filter(([, v]) => v && String(v).trim());
 
   const subject = `ChatDaddy booking #${t.month.number} in ${cycleLabel}: ${appt.customerName} · ${appt.package} (${money(t.jobCents)})`;
-  const monthCalculation = t.monthRatesVary ? "" : `${t.month.number} × ${money(t.commissionCents)}`;
+  const billedCount = Number.isSafeInteger(t.monthActiveCount) && t.monthActiveCount >= 0 ? t.monthActiveCount : t.month.number;
+  const monthCalculation = t.monthRatesVary ? "" : `${billedCount} × ${money(t.commissionCents)}`;
   const estimateNote = "Booking totals are estimates. Only jobs verified complete in Jobber count toward billing.";
 
   const stat = (label, number, revenue, commission) => `<td width="33%" style="padding:6px" valign="top"><div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:12px">

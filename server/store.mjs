@@ -7,6 +7,7 @@ import { DEFAULT_CONFIG, INITIAL_FAQS, INITIAL_TECHNICIANS, withConfigDefaults }
 import { refreshFaqs } from "../shared/faqs.mjs";
 import { safeDetails } from "./activity.mjs";
 import { apiCostLedger } from "./api-costs.mjs";
+import { applyStoredBookingNumber, assignBookingNumber, backfillBookingNumbers, bookingNumberColumnsReady } from "./booking-number.mjs";
 
 const num = (v) => (v == null ? null : Number(v));
 const json = (v) => JSON.stringify(v ?? null);
@@ -14,6 +15,11 @@ const json = (v) => JSON.stringify(v ?? null);
 export function createStore(db, { clock = Date.now } = {}) {
   const q = (text, params) => db.query(text, params);
   let ready = null;
+  let bookingNumbersReady = null;
+  const bookingNumbers = async () => {
+    bookingNumbersReady ??= bookingNumberColumnsReady(db);
+    return bookingNumbersReady;
+  };
 
   const store = {
     db,
@@ -30,6 +36,7 @@ export function createStore(db, { clock = Date.now } = {}) {
         ]) {
           await q("insert into bob.settings(key,value) values($1,$2::jsonb) on conflict (key) do nothing", [key, json(value)]);
         }
+        await backfillBookingNumbers(store);
       })().catch((error) => {
         ready = undefined; // a failed start must not stick for the life of the server
         throw error;
@@ -128,11 +135,18 @@ export function createStore(db, { clock = Date.now } = {}) {
 
     // ---- appointments ------------------------------------------------------------
     async appointments() {
-      return (await q("select data,status from bob.appointments order by start_ms desc")).map((r) => ({...r.data,status:r.status}));
+      if (!await bookingNumbers()) {
+        return (await q("select data,status from bob.appointments order by start_ms desc")).map((r) => ({...r.data,status:r.status}));
+      }
+      return (await q("select data,status,booking_number,booking_cycle_start from bob.appointments order by start_ms desc")).map((r) => applyStoredBookingNumber({...r.data,status:r.status}, r));
     },
     async appointment(id) {
-      const rows = await q("select data from bob.appointments where id=$1", [id]);
-      return rows.length ? rows[0].data : null;
+      if (!await bookingNumbers()) {
+        const rows = await q("select data from bob.appointments where id=$1", [id]);
+        return rows.length ? rows[0].data : null;
+      }
+      const rows = await q("select data,status,booking_number,booking_cycle_start from bob.appointments where id=$1", [id]);
+      return rows.length ? applyStoredBookingNumber({...rows[0].data}, rows[0]) : null;
     },
     async appointmentByIdem(idem) {
       const rows = await q("select data, session, status from bob.appointments where idem=$1", [idem]);
@@ -168,9 +182,21 @@ export function createStore(db, { clock = Date.now } = {}) {
           appt.jobber?.jobId || null, appt.jobber?.visitId || null, clock(),
         ],
       );
-      return rows.length > 0;
+      if (!rows.length) return false;
+      if (await bookingNumbers()) await assignBookingNumber(store, appt, { status });
+      return true;
     },
     async updateAppointment(appt, expectedRevision = appt.revision ?? 0) {
+      if (await bookingNumbers()) {
+        const current = await q("select data,status,booking_number,booking_cycle_start from bob.appointments where id=$1", [appt.id]);
+        if (current.length && current[0].booking_number != null) applyStoredBookingNumber(appt, current[0]);
+        else {
+          delete appt.bookingNumber;
+          delete appt.bookingWeekNumber;
+          delete appt.bookingYearNumber;
+          delete appt.bookingCycleStart;
+        }
+      }
       const start = Date.parse(appt.scheduledAt);
       const changed = await q(
         `update bob.appointments set tech=$1,start_ms=$2,end_ms=$3,status=$4,
@@ -180,6 +206,7 @@ export function createStore(db, { clock = Date.now } = {}) {
         [appt.technicianId, start, start + appt.durationMins * 60_000, appt.status, json(appt), appt.jobber?.jobId || null, appt.jobber?.visitId || null, appt.id, expectedRevision],
       );
       if (!changed.length) throw Object.assign(new Error('The appointment changed. Refresh to see its current status.'), {status:409});
+      if (await bookingNumbers()) await assignBookingNumber(store, appt, { status: appt.status });
     },
     async deleteAppointment(id) {
       await q("delete from bob.appointments where id=$1", [id]);
