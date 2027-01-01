@@ -73,7 +73,7 @@ async function oauthServer(t, { env: envOpts = {}, accountId = "ACCOUNT-TEST", a
     ...envOpts,
   };
   const fetchImpl = async (url, init) => {
-    tokenCalls.push({ url: String(url), body: String(init?.body || "") });
+    tokenCalls.push({ url: String(url), body: String(init?.body || ""), signal: init?.signal });
     if (String(url).endsWith("/api/oauth/token")) {
       return new Response(JSON.stringify({ access_token: "header.payload.sig", refresh_token: "refresh-one", expires_in: 3600 }), { status: 200 });
     }
@@ -193,4 +193,32 @@ test("PKCE connect for DVS binds the real account id and stores encrypted tenant
   assert.equal(connection.access_token.includes("header.payload.sig"), false);
   assert.equal(connection.refresh_token.includes("refresh-one"), false);
   assert.equal(await h.store.kvGet("jobber:tokens"), null);
+});
+
+test("PKCE code exchange uses the 20s abort", async (t) => {
+  const timeouts = [];
+  const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+  AbortSignal.timeout = (ms) => {
+    timeouts.push(ms);
+    return originalTimeout(ms);
+  };
+  t.after(() => { AbortSignal.timeout = originalTimeout; });
+  const h = await oauthServer(t);
+  const start = await h.call("/api/admin/jobber/connect", { cookie: h.adminCookie });
+  assert.equal(start.status, 302);
+  const location = new URL(start.headers.get("location"));
+  const state = location.searchParams.get("state");
+  const oauthCookie = cookiePair(start, "jobber_oauth");
+  const saved = await h.store.kvGet(`jobber:state:${state}`);
+
+  const connected = await h.call(`/api/jobber/callback?code=auth-code-pkce&state=${encodeURIComponent(state)}`, {
+    cookie: joinCookies(h.adminCookie, oauthCookie),
+  });
+  assert.equal(connected.status, 302);
+  assert.match(connected.headers.get("location"), /jobber=connected/);
+  const tokenEndpointCalls = h.tokenCalls.filter((call) => call.url.includes("/oauth/token"));
+  assert.equal(tokenEndpointCalls.length, 1);
+  assert.equal(new URLSearchParams(tokenEndpointCalls[0].body).get("code_verifier"), saved.codeVerifier);
+  assert.equal(tokenEndpointCalls[0].signal instanceof AbortSignal, true);
+  assert.equal(timeouts.includes(20_000), true);
 });
