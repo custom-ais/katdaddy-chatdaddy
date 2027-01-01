@@ -8,5 +8,6 @@
   "preview_urls": false,
   "build": {"command":"node build.mjs"},
   "routes": [{"pattern":"custom-ais.com/dvswest/booking*","zone_id":"37a25ec02235c470c3af8c7a55a2bde9"}],
-  "observability": {"enabled":false}
+  "observability": {"enabled":false},
+  "previews": {}
 }
