@@ -14,6 +14,14 @@ const GRAPHQL_URL = "https://api.getjobber.com/api/graphql";
 const AUTHORIZE_URL = "https://api.getjobber.com/api/oauth/authorize";
 const TOKEN_URL = "https://api.getjobber.com/api/oauth/token";
 const TOKENS = "jobber:tokens";
+// Newest Jobber GraphQL version listed as active on 2027-01-01.
+// https://developer.getjobber.com/docs/changelog/
+export const JOBBER_GRAPHQL_VERSION = "2026-11-26";
+// Client search: 25 keeps nested emails/phones/properties under Jobber's query-cost
+// budget; 8 pages / 200 clients stops a runaway searchTerm from looping.
+export const CLIENT_SEARCH_PAGE_SIZE = 25;
+export const CLIENT_SEARCH_MAX_PAGES = 8;
+export const CLIENT_SEARCH_MAX_CLIENTS = CLIENT_SEARCH_PAGE_SIZE * CLIENT_SEARCH_MAX_PAGES;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Time BOB spends waiting on Jobber (rate limits, another instance's token refresh) shows in timing.
 const wait = (ms) => { note("jobber_wait", ms); return sleep(ms); };
@@ -86,7 +94,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
     clientId: env.JOBBER_CLIENT_ID || "",
     clientSecret: env.JOBBER_CLIENT_SECRET || "",
     redirectUri: env.JOBBER_REDIRECT_URI || "",
-    version: env.JOBBER_GRAPHQL_VERSION || "2025-04-16",
+    version: env.JOBBER_GRAPHQL_VERSION || JOBBER_GRAPHQL_VERSION,
     timezone: "America/Phoenix",
   };
   const appConfigured = Boolean(cfg.clientId && cfg.clientSecret && cfg.redirectUri);
@@ -776,21 +784,43 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
   const sameStreet = (a, b) => String(a || "").toLowerCase().replace(/[^a-z0-9]/g, "") === String(b || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
   const CLIENT_SEARCH = `
-    query BobClientSearch($term: String!) {
-      clients(searchTerm: $term, first: 10) {
+    query BobClientSearch($term: String!, $cursor: String) {
+      clients(searchTerm: $term, first: ${CLIENT_SEARCH_PAGE_SIZE}, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
         nodes { id emails { address } phones { number } properties { id address { street1 postalCode } } }
       }
     }`;
 
+  // Deterministic match, unchanged from the first-page-only search:
+  // 1. Search Jobber with the booking email, then with the last 10 phone digits.
+  // 2. Walk each search's pages in Jobber's returned order (cursor pagination).
+  // 3. A client matches when any email equals the booking email (case-insensitive)
+  //    or any phone's last 10 digits equal the booking phone. Name is not a match key.
+  // 4. The first matching client in that walk wins; later duplicates are ignored.
+  // Hitting the page/total cap with more results still unread fails closed so a
+  // match on a later page cannot be skipped and a duplicate client created.
+  const clientMatches = (c, { email, phone }) =>
+    (email && (c.emails || []).some((e) => String(e?.address || "").toLowerCase() === email.toLowerCase())) ||
+    (phone && (c.phones || []).some((p) => digits(p?.number).slice(-10) === digits(phone).slice(-10)));
+
   async function findClient({ email, phone }) {
     for (const term of [email, digits(phone).slice(-10)].filter(Boolean)) {
-      const data = await gql(CLIENT_SEARCH, { term });
-      const match = data.clients.nodes.find(
-        (c) =>
-          (email && c.emails.some((e) => e.address.toLowerCase() === email.toLowerCase())) ||
-          (phone && c.phones.some((p) => digits(p.number).slice(-10) === digits(phone).slice(-10))),
-      );
-      if (match) return match;
+      let cursor = null, seen = 0;
+      for (let page = 0; page < CLIENT_SEARCH_MAX_PAGES; page++) {
+        const data = await gql(CLIENT_SEARCH, { term, cursor });
+        if (!Array.isArray(data?.clients?.nodes) || typeof data.clients.pageInfo?.hasNextPage !== "boolean") {
+          throw new Error("Jobber client search could not be fully verified.");
+        }
+        seen += data.clients.nodes.length;
+        if (seen > CLIENT_SEARCH_MAX_CLIENTS) throw new Error("Jobber client search exceeds the verification limit. Office review is required.");
+        const match = data.clients.nodes.find((c) => clientMatches(c, { email, phone }));
+        if (match) return match;
+        if (!data.clients.pageInfo.hasNextPage) break;
+        const next = data.clients.pageInfo.endCursor;
+        if (!next || next === cursor) throw new Error("Jobber client search pagination could not be completed.");
+        if (page === CLIENT_SEARCH_MAX_PAGES - 1) throw new Error("Jobber client search exceeds the verification limit. Office review is required.");
+        cursor = next;
+      }
     }
     return null;
   }

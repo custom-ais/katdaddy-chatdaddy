@@ -211,14 +211,14 @@ for (const malformed of [null, {}, { jobCreate: null }, { jobCreate: { job: null
 
 test('malformed client mutation success is uncertain and never proceeds to job creation', async () => {
   for (const value of [null, {}, { clientCreate: { client: { id: 'CLIENT', properties: [] } } }]) {
-    const h = harness({ BobClientSearch: { clients: { nodes: [] } }, BobClientCreate: () => new Response(JSON.stringify({ data: value })) });
+    const h = harness({ BobClientSearch: { clients: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } }, BobClientCreate: () => new Response(JSON.stringify({ data: value })) });
     await assert.rejects(h.api.ensureClientAndProperty({ firstName: 'Test', phone: '6235550100' }, { street1: '100 Test St', city: 'Buckeye', zip: '85326' }), e => e.uncertain === true && !(e instanceof TypeError));
     assert.deepEqual(h.calls.map(x => x.operation), ['BobClientSearch', 'BobClientCreate']);
   }
 });
 
 test('malformed property mutation success preserves client ID and is uncertain', async () => {
-  const h = harness({ BobClientSearch: { clients: { nodes: [{ id: 'CLIENT', emails: [], phones: [{ number: '6235550100' }], properties: [] }] } }, BobPropertyCreate: {} });
+  const h = harness({ BobClientSearch: { clients: { nodes: [{ id: 'CLIENT', emails: [], phones: [{ number: '6235550100' }], properties: [] }], pageInfo: { hasNextPage: false, endCursor: null } } }, BobPropertyCreate: {} });
   await assert.rejects(h.api.ensureClientAndProperty({ firstName: 'Test', phone: '6235550100' }, { street1: '100 Test St', city: 'Buckeye', zip: '85326' }), e => e.uncertain === true && e.jobberClientId === 'CLIENT');
   assert.deepEqual(h.calls.map(x => x.operation), ['BobClientSearch', 'BobPropertyCreate']);
 });
