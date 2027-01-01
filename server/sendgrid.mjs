@@ -1,6 +1,7 @@
 // Server-only ordinary appointment email. Twilio Verify's OTP template is separate.
 // Provider selection and current tenant switches belong to app/runtime.
 import { reportProviderUsage } from './provider-usage.mjs';
+import { currentMaintenanceDeadline } from './maintenance.mjs';
 export const mailbox = value => typeof value === 'string' && value.length <= 254 && /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?\.[a-zA-Z]{2,}$/.test(value);
 const failure = (code, message, uncertain = false) => Object.assign(new Error(message), { code, uncertain });
 const summarizeProviderBody = (text, key) => {
@@ -68,8 +69,16 @@ export function createSendGrid({ env = process.env, fetchImpl = fetch, recordUsa
     } catch { /* Accepted delivery is not undone by missing tracking metadata. */ }
     // The API accepts one recipient per request here. Subscription and overage
     // charges are determined by the account's plan and are absent from this response.
-    await reportProviderUsage(recordUsage, 'sendgrid', 'email', { requests: 1, emails: 1 });
-    return { messageId, status: 'accepted', httpStatus: 202 };
+    const accepted = { messageId, status: 'accepted', httpStatus: 202 };
+    const usage = reportProviderUsage(recordUsage, 'sendgrid', 'email', { requests: 1, emails: 1 });
+    const deadline = currentMaintenanceDeadline();
+    if (deadline) {
+      await Promise.race([usage, new Promise(resolve => {
+        if (deadline.expired()) resolve();
+        else deadline.signal.addEventListener('abort', resolve, { once: true });
+      })]);
+    } else await usage;
+    return accepted;
   }
   return { configured, sendEmail };
 }

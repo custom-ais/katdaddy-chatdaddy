@@ -110,6 +110,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, ...body }),
+      ...(currentMaintenanceDeadline() ? {} : { signal: AbortSignal.timeout(20_000) }),
     });
     const json = await response.json().catch(() => ({}));
     if (!response.ok || !json.access_token) {

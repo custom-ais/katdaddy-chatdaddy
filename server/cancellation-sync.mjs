@@ -34,7 +34,7 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
         `Jobber cancelled ChatDaddy booking ${a.id}.`, `Customer: ${a.customerName}`, `Service: ${a.package}`,
         `Original appointment: ${date} (Arizona time).`, 'You can see the cancellation and commission adjustment in the Billing tab.',
       ].join('\n')},
-      sendEmail:({to,...message}) => raceDeadline(sendgrid.sendEmail(to, { ...message, signal: currentMaintenanceDeadline()?.signal })),
+      sendEmail:({to,...message}) => sendgrid.sendEmail(to, { ...message, signal: currentMaintenanceDeadline()?.signal }),
     });
     let status = result.status;
     if (result.reason === 'claim_failed') {
@@ -201,10 +201,12 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
       try { await notifyOwner(data); }
       catch (error) {
         if (error?.code !== 'MAINTENANCE_DEADLINE' && !expired()) throw error;
+        partial = true;
+        break;
       }
       counts.emails++;
-      await store.kvSet('jobber:maintain:email-cursor', data.id);
       if (expired()) { partial = true; break; }
+      await store.kvSet('jobber:maintain:email-cursor', data.id);
     }
     if (!partial && waiting.length < 30) await store.kvDel('jobber:maintain:email-cursor');
     if (expired()) return { ownerEmailReady: false, partial: true, counts };
@@ -219,8 +221,8 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
       try { await inspectSchedule(a); }
       catch { /* An unverified booking stays on the schedule and is checked on the next pass. */ }
       counts.recovered++;
-      await store.kvSet('jobber:cancel-recovery-cursor',a.id);
       if (expired()) { partial = true; break; }
+      await store.kvSet('jobber:cancel-recovery-cursor',a.id);
     }
     if (expired()) return { ownerEmailReady: false, partial: true, counts };
     const delivery = await ownerEmailDelivery();

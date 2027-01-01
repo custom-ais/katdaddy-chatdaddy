@@ -6,6 +6,7 @@ import { createCancellationSync } from '../server/cancellation-sync.mjs';
 import { createBillingLedger } from '../server/billing-ledger.mjs';
 import { createPgliteDb } from '../server/db.mjs';
 import { createStore } from '../server/store.mjs';
+import { createSendGrid } from '../server/sendgrid.mjs';
 import { harness } from './helpers.mjs';
 import {
   MAINTENANCE_DEADLINE_MS,
@@ -303,6 +304,43 @@ test('combined billing maintenance returns a partial status instead of hanging p
   assert.ok(MAINTENANCE_DEADLINE_MS <= 45_000);
 });
 
+async function lifecycleHangFixture(t, sendEmail) {
+  const db = await createPgliteDb();
+  t.after(() => db.close());
+  const store = createStore(db);
+  await store.init();
+  await db.query(`insert into bob.auth_users(id,email,name,role,status,password_salt,password_hash,created,updated)
+    values('owner','owner@example.test','Test Owner','master','active','test','test',0,0)`);
+  const start = '2026-12-03T18:00:00.000Z';
+  await store.insertAppointment({
+    id: 'DVS-LIFE-HANG', source: 'ai_bot', status: 'confirmed', customerName: 'Lifecycle Customer',
+    createdAt: '2026-11-24T12:00:00.000Z', scheduledAt: start, durationMins: 60, revision: 1,
+    technicianId: 'tech-ryan', package: 'Premium',
+    jobber: { accountId: 'account-A', jobId: 'job-1', visitId: 'visit-1', jobNumber: 7802 },
+  });
+  const completedVisit = { id: 'visit-1', isComplete: true, completedAt: '2026-12-03T19:05:00.000Z', visitStatus: 'COMPLETED', startAt: start, endAt: '2026-12-03T19:00:00.000Z' };
+  const job = {
+    accountId: 'account-A',
+    job: {
+      id: 'job-1', jobNumber: 7802, jobStatus: 'archived', completedAt: '2026-12-03T19:05:00.000Z',
+      visits: { nodes: [completedVisit], pageInfo: { hasNextPage: false } },
+      invoices: { nodes: [], pageInfo: { hasNextPage: false } },
+      visitGenerationInProgress: false, visitReschedulingInProgress: false,
+    },
+  };
+  const jobber = {
+    readReportJobs: async ids => new Map(ids.map(id => [id, id === 'job-1' ? job : null]).filter(([, record]) => record)),
+    readVisitJob: async id => ({ accountId: 'account-A', visit: { id, job: { id: 'job-1' } }, jobId: 'job-1' }),
+    readCancellationJob: async id => ({ accountId: 'account-A', job: { id, visitGenerationInProgress: false, visitReschedulingInProgress: false, visits: { nodes: [completedVisit], pageInfo: { hasNextPage: false } } } }),
+    accountIdentity: async () => ({ id: 'account-A' }),
+  };
+  const env = { BOOKING_EMAIL_PROVIDER: 'sendgrid' };
+  const sendgrid = { configured: true, sendEmail };
+  const sync = createCancellationSync({ store, jobber, sendgrid, env, clock: () => Date.now() });
+  const key = await sync.enqueue({ appId: 'app-A', accountId: 'account-A', topic: 'VISIT_COMPLETE', itemId: 'visit-1', occurredAt: '2026-12-03T19:06:00.000Z' });
+  return { db, store, sync, key, claim: 'email-notification:booking_completed:DVS-LIFE-HANG' };
+}
+
 test('a hung lifecycle email stops at the deadline, releases the lease, and retries once', async t => {
   const db = await createPgliteDb();
   t.after(() => db.close());
@@ -364,12 +402,196 @@ test('a hung lifecycle email stops at the deadline, releases the lease, and retr
   assert.equal(pending?.state, 'pending');
   hang = false;
   await store.kvSet(key, { ...pending, next: Date.now() - 1 });
-  const second = await sync.maintain({ deadline: Date.now() + 5_000 });
-  assert.equal(second.partial, false);
-  assert.equal((await store.kvGet('email-notification:booking_completed:DVS-LIFE-HANG'))?.status, 'accepted');
-  const acceptedSends = sends;
   await sync.maintain({ deadline: Date.now() + 5_000 });
-  assert.equal(sends, acceptedSends);
+  assert.equal(sends, 1);
+  const claim = await store.kvGet('email-notification:booking_completed:DVS-LIFE-HANG');
+  assert.ok(claim);
+  assert.equal(claim.sendStarted, true);
+});
+
+test('accepted lifecycle mail is not resent when usage recording overruns the deadline', async t => {
+  let sends = 0;
+  const h = await lifecycleHangFixture(t, async () => {
+    sends++;
+    await new Promise(resolve => setTimeout(resolve, 500));
+    return { status: 'accepted', messageId: 'mail-1' };
+  });
+  const deadline = createMaintenanceDeadline({ budgetMs: 400 });
+  await withMaintenanceDeadline(deadline, () => h.sync.maintain({ deadline: deadline.expiresAt, signal: deadline.signal }));
+  deadline.dispose();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal((await h.store.kvGet(h.claim))?.status, 'accepted');
+  const pending = await h.store.kvGet(h.key);
+  if (pending?.state === 'pending') await h.store.kvSet(h.key, { ...pending, next: Date.now() - 1 });
+  await h.sync.maintain({ deadline: Date.now() + 5_000 });
+  assert.equal(sends, 1);
+});
+
+test('SendGrid usage recording after accept cannot clear the claim or cause a resend', async t => {
+  let sends = 0;
+  const provider = createSendGrid({
+    env: { SENDGRID_API_KEY: 'fake-private-key', SENDGRID_FROM_EMAIL: 'office@example.com', SENDGRID_FROM_NAME: 'Office', SENDGRID_SENDER_VERIFIED: 'true' },
+    fetchImpl: async () => { sends++; return new Response(null, { status: 202, headers: { 'x-message-id': 'msg-1' } }); },
+    recordUsage: () => new Promise(resolve => setTimeout(resolve, 800)),
+  });
+  const h = await lifecycleHangFixture(t, (to, body) => provider.sendEmail(to, body));
+  const deadline = createMaintenanceDeadline({ budgetMs: 400 });
+  await withMaintenanceDeadline(deadline, () => h.sync.maintain({ deadline: deadline.expiresAt, signal: deadline.signal }));
+  deadline.dispose();
+  assert.equal(sends, 1);
+  assert.equal((await h.store.kvGet(h.claim))?.status, 'accepted');
+  const pending = await h.store.kvGet(h.key);
+  if (pending?.state === 'pending') await h.store.kvSet(h.key, { ...pending, next: Date.now() - 1 });
+  await h.sync.maintain({ deadline: Date.now() + 5_000 });
+  assert.equal(sends, 1);
+});
+
+test('a provider accept after the deadline keeps the claim and does not resend', async t => {
+  let sends = 0;
+  const h = await lifecycleHangFixture(t, async () => {
+    sends++;
+    await new Promise(resolve => setTimeout(resolve, 600));
+    return { status: 'accepted', messageId: 'late-accept' };
+  });
+  const deadline = createMaintenanceDeadline({ budgetMs: 400 });
+  await withMaintenanceDeadline(deadline, () => h.sync.maintain({ deadline: deadline.expiresAt, signal: deadline.signal }));
+  deadline.dispose();
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.ok(await h.store.kvGet(h.claim));
+  const pending = await h.store.kvGet(h.key);
+  if (pending?.state === 'pending') await h.store.kvSet(h.key, { ...pending, next: Date.now() - 1 });
+  await h.sync.maintain({ deadline: Date.now() + 5_000 });
+  assert.equal(sends, 1);
+});
+
+test('a provider that never responds keeps the claim and sends only once', async t => {
+  let sends = 0;
+  const h = await lifecycleHangFixture(t, async (_to, message = {}) => {
+    sends++;
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 5_000);
+      message.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); }, { once: true });
+    });
+    return { status: 'accepted', messageId: 'late' };
+  });
+  const deadline = createMaintenanceDeadline({ budgetMs: 400 });
+  await withMaintenanceDeadline(deadline, () => h.sync.maintain({ deadline: deadline.expiresAt, signal: deadline.signal }));
+  deadline.dispose();
+  const pending = await h.store.kvGet(h.key);
+  if (pending?.state === 'pending') await h.store.kvSet(h.key, { ...pending, next: Date.now() - 1 });
+  await h.sync.maintain({ deadline: Date.now() + 5_000 });
+  assert.equal(sends, 1);
+  assert.ok(await h.store.kvGet(h.claim));
+});
+
+test('maintenance does not delete another worker\'s in-flight email claim', async t => {
+  let sends = 0;
+  const h = await lifecycleHangFixture(t, async () => { sends++; return { status: 'accepted', messageId: 'mail' }; });
+  await h.store.kvSet(h.claim, { status: 'attempting', owner: 'other-worker', sendStarted: true, at: Date.now() });
+  await h.sync.maintain({ deadline: Date.now() + 5_000 });
+  assert.equal(sends, 0);
+  assert.equal((await h.store.kvGet(h.claim))?.owner, 'other-worker');
+});
+
+test('a claim cleared before the provider send is retried and sent once', async t => {
+  let sends = 0;
+  const h = await lifecycleHangFixture(t, async () => { sends++; return { status: 'accepted', messageId: 'mail-' + sends }; });
+  const query = h.store.db.query.bind(h.store.db);
+  let delayed = false;
+  h.store.db.query = async (sql, params) => {
+    if (!delayed && String(sql).includes('insert into bob.kv') && String(params?.[0] || '').startsWith('email-notification:')) {
+      delayed = true;
+      await new Promise(resolve => setTimeout(resolve, 450));
+    }
+    return query(sql, params);
+  };
+  const deadline = createMaintenanceDeadline({ budgetMs: 400 });
+  await withMaintenanceDeadline(deadline, () => h.sync.maintain({ deadline: deadline.expiresAt, signal: deadline.signal }));
+  deadline.dispose();
+  assert.equal(sends, 0);
+  assert.equal(await h.store.kvGet(h.claim), null);
+  h.store.db.query = query;
+  const pending = await h.store.kvGet(h.key);
+  if (pending?.state === 'pending') await h.store.kvSet(h.key, { ...pending, next: Date.now() - 1 });
+  await h.sync.maintain({ deadline: Date.now() + 5_000 });
+  assert.equal(sends, 1);
+  await h.sync.maintain({ deadline: Date.now() + 5_000 });
+  assert.equal(sends, 1);
+});
+
+test('non-maintenance token requests keep a 20s abort signal', async () => {
+  const signals = [];
+  const api = createJobber({
+    store: { kvGet: async () => null, kvSet: async () => {}, lock: async () => true, unlock: async () => {} },
+    env: { JOBBER_CLIENT_ID: 'fake-client', JOBBER_CLIENT_SECRET: 'fake-secret', JOBBER_REDIRECT_URI: 'https://example.com/callback' },
+    tokens: { load: async () => ({ accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() - 1 }), save: async () => {} },
+    fetchImpl: async (url, init) => {
+      signals.push({ url: String(url), signal: init.signal });
+      if (String(url).includes('/oauth/token')) return new Response(JSON.stringify({ access_token: 'n', refresh_token: 'r2', expires_in: 3600 }), { status: 200 });
+      return new Response(JSON.stringify({ data: { account: { id: 'ACCOUNT-TEST', name: 'Test Company' } } }), { status: 200 });
+    },
+  });
+  await api.accountIdentity();
+  const tokenCall = signals.find(row => row.url.includes('/oauth/token'));
+  assert.ok(tokenCall?.signal instanceof AbortSignal);
+  await api.exchangeCode('code-1');
+  assert.equal(signals.filter(row => row.url.includes('/oauth/token')).every(row => row.signal instanceof AbortSignal), true);
+});
+
+test('maintain does not advance email or recovery cursors past a timed-out item', async t => {
+  const db = await createPgliteDb();
+  t.after(() => db.close());
+  const store = createStore(db);
+  await store.init();
+  await db.query(`insert into bob.auth_users(id,email,name,role,status,password_salt,password_hash,created,updated)
+    values('owner','owner@example.test','Test Owner','master','active','test','test',0,0)`);
+  for (const id of ['appt-a', 'appt-b']) {
+    await store.insertAppointment({
+      id, source: 'ai_bot', status: 'cancelled', cancellationSource: 'jobber', cancellationEmailStatus: 'pending',
+      technicianId: 'tech-ryan', scheduledAt: '2026-12-03T18:00:00Z', durationMins: 45, customerName: id, package: 'Premium',
+    });
+  }
+  let hang = true;
+  const sendgrid = { configured: true, async sendEmail() {
+    if (!hang) return { status: 'accepted', messageId: 'mail' };
+    await new Promise(resolve => setTimeout(resolve, 5_000));
+    return { status: 'accepted', messageId: 'late' };
+  } };
+  const sync = createCancellationSync({ store, jobber: {}, sendgrid, env: { BOOKING_EMAIL_PROVIDER: 'sendgrid' }, clock: () => Date.now() });
+  const deadline = createMaintenanceDeadline({ budgetMs: 200 });
+  await withMaintenanceDeadline(deadline, () => sync.maintain({ deadline: deadline.expiresAt, signal: deadline.signal }));
+  deadline.dispose();
+  assert.equal(await store.kvGet('jobber:maintain:email-cursor'), null);
+
+  for (const id of ['appt-a', 'appt-b']) {
+    const current = await store.appointment(id);
+    await store.updateAppointment({ ...current, cancellationEmailStatus: 'accepted' });
+  }
+  const recoverDeadline = createMaintenanceDeadline({ budgetMs: 200 });
+  const recovery = createCancellationSync({
+    store, env: {}, clock: () => Date.now(),
+    jobber: {
+      async readCancellationJob(_id, { signal } = {}) {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 5_000);
+          const abort = () => { clearTimeout(timer); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); };
+          const active = signal || recoverDeadline.signal;
+          if (active.aborted) abort();
+          else active.addEventListener('abort', abort, { once: true });
+        });
+        return { accountId: 'A', job: { id: 'JOB', visitGenerationInProgress: false, visitReschedulingInProgress: false, visits: { nodes: [], pageInfo: { hasNextPage: false } } } };
+      },
+    },
+  });
+  for (const [id, jobId] of [['rec-a', 'JOB-A'], ['rec-b', 'JOB-B']]) {
+    await store.insertAppointment({
+      id, source: 'ai_bot', status: 'confirmed', technicianId: 'tech-ryan', scheduledAt: '2026-12-04T18:00:00Z', durationMins: 45,
+      jobber: { accountId: 'A', jobId, visitId: 'V-' + id },
+    });
+  }
+  await withMaintenanceDeadline(recoverDeadline, () => recovery.maintain({ deadline: recoverDeadline.expiresAt, signal: recoverDeadline.signal }));
+  recoverDeadline.dispose();
+  assert.equal(await store.kvGet('jobber:cancel-recovery-cursor'), null);
 });
 
 test('a Jobber token refresh finishes and persists rotated tokens after the deadline', async () => {
