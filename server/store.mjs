@@ -8,6 +8,7 @@ import { refreshFaqs } from "../shared/faqs.mjs";
 import { safeDetails } from "./activity.mjs";
 import { apiCostLedger } from "./api-costs.mjs";
 import { applyStoredBookingNumber, assignBookingNumber, backfillBookingNumbers, bookingNumberColumnsReady } from "./booking-number.mjs";
+import { ensureTenants, mirrorTenantSetting } from "./tenants.mjs";
 
 const num = (v) => (v == null ? null : Number(v));
 const json = (v) => JSON.stringify(v ?? null);
@@ -47,6 +48,7 @@ export function createStore(db, { clock = Date.now } = {}) {
           await q("insert into bob.settings(key,value) values($1,$2::jsonb) on conflict (key) do nothing", [key, json(value)]);
         }
         await backfillBookingNumbers(store);
+        await ensureTenants(store);
       })().catch((error) => {
         ready = undefined; // a failed start must not stick for the life of the server
         throw error;
@@ -65,6 +67,7 @@ export function createStore(db, { clock = Date.now } = {}) {
         "insert into bob.settings(key,value) values($1,$2::jsonb) on conflict (key) do update set value=excluded.value",
         [key, json(value)],
       );
+      try { await mirrorTenantSetting(db, key, value, clock); } catch { /* schema may not be applied yet */ }
     },
     async config() {
       return withConfigDefaults(await store.get("config"));
