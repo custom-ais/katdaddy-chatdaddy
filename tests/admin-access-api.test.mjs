@@ -98,10 +98,11 @@ test('HTTP: named write rechecks revoked session after body awaits and before pe
 test('HTTP: OAuth callback rejects a revoked initiating account session and consumes state once',async t=>{
  const h=await named(t);const connect=await h.call('/api/admin/jobber/connect',{cookie:h.master});
  assert.equal(connect.status,302);const state=new URL(connect.headers.get('location')).searchParams.get('state');assert.ok(state);
+ const oauthCookie=(connect.headers.getSetCookie?.()||[]).map(value=>value.split(';')[0]).find(value=>value.startsWith('jobber_oauth='));
  await h.auth.logout(h.master.slice('bob_user='.length));
- let exchanges=0;h.jobber.exchangeCode=async()=>{exchanges++;};
- const callback=await h.call('/api/jobber/callback?code=synthetic-code&state='+encodeURIComponent(state));
- assert.equal(callback.status,302);assert.match(callback.headers.get('location'),/jobber=failed/);assert.equal(exchanges,0);assert.equal(await h.store.kvGet('jobber:state:'+state),null);
+ const callback=await h.call('/api/jobber/callback?code=synthetic-code&state='+encodeURIComponent(state),{cookie:oauthCookie});
+ assert.equal(callback.status,302);assert.match(callback.headers.get('location'),/jobber=failed/);assert.equal(h.tokenCalls.length,0);assert.equal(await h.store.kvGet('jobber:state:'+state),null);
+ assert.equal(await h.store.kvGet('jobber:tokens'),null);
 });
 
 test('HTTP: scheduling editor cannot redirect, remove, or plant the staff SMS fallback recipient',async t=>{

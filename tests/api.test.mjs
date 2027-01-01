@@ -336,6 +336,61 @@ test("admin logout removes access", async (t) => {
   await h.call("/api/admin/logout", { method: "POST", cookie, body: {} });
   assert.equal((await h.call("/api/admin/data", { cookie })).status, 401);
 });
+
+test("admin logout expires session cookies on both the current and previous paths", async (t) => {
+  const h = await harness(t);
+  const cookie = await h.login();
+  const out = await h.call("/api/admin/logout", { method: "POST", cookie, body: {} });
+  assert.equal(out.status, 200);
+  const setCookies = out.headers.getSetCookie?.() || [];
+  const cookiePath = (value) => (value.match(/(?:^|; )Path=([^;]+)/) || [])[1];
+  for (const name of ["bob_admin", "bob_user"]) {
+    for (const path of ["/api", "/api/admin"]) {
+      assert.ok(
+        setCookies.some((value) => value.startsWith(`${name}=`) && /(?:^|; )Max-Age=0(?:;|$)/.test(value) && cookiePath(value) === path),
+        `${name} must be expired for Path=${path}`,
+      );
+    }
+  }
+});
+
+test("admin login sets Path=/api and expires the previous Path=/api/admin cookie", async (t) => {
+  const h = await harness(t);
+  await h.call("/api/admin/setup", { method: "POST", body: { setupToken: "test-only-setup-token", password: "Test-only-strong-password-2026" } });
+  const login = await h.call("/api/admin/login", { method: "POST", body: { password: "Test-only-strong-password-2026" } });
+  assert.equal(login.status, 200);
+  const setCookies = login.headers.getSetCookie?.() || [];
+  const cookiePath = (value) => (value.match(/(?:^|; )Path=([^;]+)/) || [])[1];
+  assert.ok(setCookies.some((value) => value.startsWith("bob_admin=") && cookiePath(value) === "/api" && /Max-Age=28800/.test(value)));
+  for (const name of ["bob_admin", "bob_user"]) {
+    assert.ok(setCookies.some((value) => value.startsWith(`${name}=`) && cookiePath(value) === "/api/admin" && /Max-Age=0/.test(value)), `${name} old path`);
+  }
+});
+
+test("duplicate admin cookies authenticate with the later valid session and logout still works", async (t) => {
+  const h = await harness(t);
+  const cookie = await h.login();
+  const staleFirst = `bob_admin=stale-pre-deploy-session; ${cookie}`;
+  assert.equal((await h.call("/api/admin/data", { cookie: staleFirst })).status, 200);
+  const logout = await h.call("/api/admin/logout", { method: "POST", cookie: staleFirst, body: {} });
+  assert.equal(logout.status, 200);
+  assert.equal((await h.call("/api/admin/data", { cookie })).status, 401);
+});
+
+test("password change then login still authenticates when a stale Path=/api/admin cookie is present", async (t) => {
+  const h = await harness(t);
+  const first = await h.login();
+  const changed = await h.call("/api/admin/password", { method: "POST", cookie: first, body: { currentPassword: "Test-only-strong-password-2026", newPassword: "Test-only-new-password-2026" } });
+  assert.equal(changed.status, 200);
+  const login = await h.call("/api/admin/login", { method: "POST", body: { password: "Test-only-new-password-2026" } });
+  assert.equal(login.status, 200);
+  const setCookies = login.headers.getSetCookie?.() || [];
+  const cookiePath = (value) => (value.match(/(?:^|; )Path=([^;]+)/) || [])[1];
+  assert.ok(setCookies.some((value) => value.startsWith("bob_admin=") && cookiePath(value) === "/api/admin" && /Max-Age=0/.test(value)));
+  const mixed = `bob_admin=stale-pre-deploy-session; ${login.cookie}`;
+  assert.equal((await h.call("/api/admin/data", { cookie: mixed })).status, 200);
+  assert.equal((await h.call("/api/admin/logout", { method: "POST", cookie: mixed, body: {} })).status, 200);
+});
 test("password change invalidates existing sessions", async (t) => {
   const h = await harness(t);
   const cookie = await h.login();
@@ -582,12 +637,16 @@ test("Jobber connect requires admin, uses a one-time state, and the callback che
   const cookie = await h.login();
   const go = await h.call("/api/admin/jobber/connect", { cookie });
   assert.equal(go.status, 302);
-  const state = new URL(go.headers.get("location")).searchParams.get("state");
+  const startUrl = new URL(go.headers.get("location"));
+  const state = startUrl.searchParams.get("state");
+  const oauthCookie = (go.headers.getSetCookie?.() || []).map((value) => value.split(";")[0]).find((value) => value.startsWith("jobber_oauth="));
+  assert.ok(oauthCookie);
+  assert.equal(startUrl.searchParams.get("code_challenge_method"), "S256");
   const bad = await h.call(`/api/jobber/callback?code=x&state=forged`);
-  assert.match(bad.headers.get("location"), /jobber=failed/);
-  const good = await h.call(`/api/jobber/callback?code=x&state=${state}`);
+  assert.equal(bad.headers.get("location"), "/api/jobber/oauth/start");
+  const good = await h.call(`/api/jobber/callback?code=x&state=${state}`, { cookie: oauthCookie });
   assert.match(good.headers.get("location"), /jobber=connected/);
-  const replay = await h.call(`/api/jobber/callback?code=x&state=${state}`);
+  const replay = await h.call(`/api/jobber/callback?code=x&state=${state}`, { cookie: oauthCookie });
   assert.match(replay.headers.get("location"), /jobber=failed/, "state is single-use");
 });
 

@@ -247,8 +247,18 @@ export async function harness(t, { ready = true, config = {}, jobber: jobberOpts
   const wrapped = controlProviders({ controls, jobber, geo, twilio, sendgrid });
   const scheduler = createScheduler({ store, jobber: wrapped.jobber, geo: wrapped.geo });
   // The Custom-AIs booking report is on in production; tests turn it on where they check it.
-  const env = { BOB_SETUP_TOKEN: "test-only-setup-token", BOOKING_VERIFICATION_PROVIDER: "twilio", BOOKING_SMS_PROVIDER: "twilio", BOOKING_REPORT_EMAIL: "off", ...envOpts };
-  const handle = createBobHandler({ store, jobber: wrapped.jobber, lc, geo: wrapped.geo, scheduler, assistant, twilio: wrapped.twilio, sendgrid: wrapped.sendgrid, integrationAccounts, env, clock });
+  const env = { BOB_SETUP_TOKEN: "test-only-setup-token", BOOKING_VERIFICATION_PROVIDER: "twilio", BOOKING_SMS_PROVIDER: "twilio", BOOKING_REPORT_EMAIL: "off", JOBBER_CLIENT_ID: "fake-jobber-client", JOBBER_CLIENT_SECRET: "fake-jobber-client-secret", JOBBER_REDIRECT_URI: "https://example.test/api/jobber/callback", ...envOpts };
+  const tokenCalls = [];
+  const fetchImpl = async (url, init) => {
+    const href = String(url);
+    if (href === "https://api.getjobber.com/api/oauth/token") {
+      tokenCalls.push({ url: href, body: String(init?.body || "") });
+      jobber.isConnected = true;
+      return new Response(JSON.stringify({ access_token: "fake-access", refresh_token: "fake-refresh", expires_in: 3600 }), { status: 200 });
+    }
+    throw new Error(`Unexpected Jobber OAuth fetch in tests: ${href}`);
+  };
+  const handle = createBobHandler({ store, jobber: wrapped.jobber, lc, geo: wrapped.geo, scheduler, assistant, twilio: wrapped.twilio, sendgrid: wrapped.sendgrid, integrationAccounts, env, clock, fetchImpl });
   const server = http.createServer((req, res) => handle(req, res));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
@@ -275,7 +285,9 @@ export async function harness(t, { ready = true, config = {}, jobber: jobberOpts
     } catch {
       data = text;
     }
-    return { status: r.status, data, cookie: r.headers.get("set-cookie")?.split(";")[0], headers: r.headers };
+    const setCookies = r.headers.getSetCookie?.() || [];
+    const liveCookie = setCookies.map((value) => value.split(";")[0]).find((value) => /^(?:bob_admin|bob_user)=.+/.test(value));
+    return { status: r.status, data, cookie: liveCookie || r.headers.get("set-cookie")?.split(";")[0], headers: r.headers };
   };
   const fresh = async () => {
     const r = await call("/api/session", { method: "POST", body: {} });
@@ -335,5 +347,5 @@ export async function harness(t, { ready = true, config = {}, jobber: jobberOpts
     return r.cookie;
   };
   const count = async (table) => Number((await db.query(`select count(*)::int as n from bob.${table}`))[0].n);
-  return { db, store, jobber, lc, twilio, sendgrid, geo, origin, call, fresh, chat, accept, contactAndVerify, lastCode, prepare, slots, hold, confirm, book, login, count, advance: (ms) => (now += ms), now: () => now };
+  return { db, store, jobber, lc, twilio, sendgrid, geo, origin, call, fresh, chat, accept, contactAndVerify, lastCode, prepare, slots, hold, confirm, book, login, count, tokenCalls, advance: (ms) => (now += ms), now: () => now };
 }

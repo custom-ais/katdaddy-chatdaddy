@@ -54,7 +54,9 @@ async function oldSchemaServer(t,{rest,storedPassword}) {
  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await pg.close();});
  const call=async(path,{method='GET',cookie,body}={})=>{
   const response=await fetch(origin+path,{method,headers:{'content-type':'application/json','x-bob-request':'1',origin,...(cookie?{cookie}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
-  return {status:response.status,data:await response.json(),cookie:response.headers.get('set-cookie')?.split(';')[0]};
+  const setCookies=response.headers.getSetCookie?.()||[];
+  const liveCookie=setCookies.map(value=>value.split(';')[0]).find(value=>/^(?:bob_admin|bob_user)=.+/.test(value));
+  return {status:response.status,data:await response.json(),cookie:liveCookie||response.headers.get('set-cookie')?.split(';')[0]};
  };
  const login=await call('/api/admin/login',{method:'POST',body:{password}});assert.equal(login.status,200);
  return {pg,store,queries,jobber,twilio,call,cookie:login.cookie};
