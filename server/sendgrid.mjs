@@ -9,6 +9,7 @@ const summarizeProviderBody = (text, key) => {
   summary = summary
     .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
     .replace(/\bSG\.[A-Za-z0-9._-]{10,}\b/g, '[redacted]')
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/g, '[address]')
     .replace(/[A-Za-z0-9_.-]{32,}/g, '[hidden]');
   return summary.slice(0, 300);
 };

@@ -9,8 +9,9 @@ const providerDetail = (source) => {
     : Number.isInteger(source?.statusCode) ? source.statusCode
     : Number.isInteger(source?.providerStatus) ? source.providerStatus
     : null;
-  const body = typeof source?.bodySummary === 'string' ? source.bodySummary.replace(/\s+/g, ' ').trim().slice(0, 300)
-    : typeof source?.providerError === 'string' ? source.providerError.replace(/\s+/g, ' ').trim().slice(0, 300)
+  const scrub = (value) => String(value).replace(/\s+/g, ' ').trim().replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/g, '[address]').slice(0, 300);
+  const body = typeof source?.bodySummary === 'string' ? scrub(source.bodySummary)
+    : typeof source?.providerError === 'string' ? scrub(source.providerError)
     : '';
   return {
     ...(status != null ? { providerStatus: status } : {}),

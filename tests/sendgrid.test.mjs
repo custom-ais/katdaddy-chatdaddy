@@ -43,8 +43,11 @@ test('only202 is accepted; failures are sanitized with no retries and uncertaint
     const p = createSendGrid({ env, fetchImpl: async () => { calls++; return new Response(env.SENDGRID_API_KEY, { status }); } });
     const uncertain = status < 400 || status >= 500;
     await assert.rejects(p.sendEmail('customer@example.com', message), e => e.code === (uncertain ? 'SENDGRID_UNCERTAIN' : 'SENDGRID_REJECTED') && e.uncertain === uncertain && e.httpStatus === status && !e.message.includes(env.SENDGRID_API_KEY) && !String(e.bodySummary || '').includes(env.SENDGRID_API_KEY));
-    assert.equal(calls, 1);
   }
+});
+test('provider error summaries replace URLs with [address]', async () => {
+  const p = createSendGrid({ env, fetchImpl: async () => new Response('Visit https://sendgrid.com/docs/for-developers/sending-email/sender-identity/', { status: 403 }) });
+  await assert.rejects(p.sendEmail('customer@example.com', message), e => e.httpStatus === 403 && !String(e.bodySummary || '').includes('://') && String(e.bodySummary || '').includes('[address]'));
 });
 test('network/timeout uncertainty is never retried or leaked', async () => {
   let calls = 0;

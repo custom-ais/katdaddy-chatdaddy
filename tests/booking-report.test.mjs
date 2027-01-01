@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { bookingTotals, bookingReportEmail, billingCycleLabel, BOOKING_REPORT_TO, COMMISSION_CENTS } from "../server/booking-report.mjs";
 import { createSendGrid } from "../server/sendgrid.mjs";
 import { createAdminAuth } from "../server/admin-auth.mjs";
+import { describeActivity } from "../shared/activity-text.mjs";
 import { harness, contact } from "./helpers.mjs";
 
 const appt = (id, createdAt, price, extra = {}) => ({ id, createdAt, price, source: "ai_bot", status: "confirmed", ...extra });
@@ -308,6 +309,55 @@ test("a SendGrid rejection still confirms the booking and stores the provider HT
   assert.equal(log.details.status, "rejected");
   assert.equal(log.details.providerStatus, 403);
   assert.equal(log.details.reason, "provider_rejected");
+});
+
+test("SendGrid sender-identity URLs are scrubbed from stored results, logs, warnings, activity text, and resend", async (t) => {
+  const docsUrl = "https://sendgrid.com/docs/for-developers/sending-email/sender-identity/";
+  const sgEnv = {
+    SENDGRID_API_KEY: "fake-private-key",
+    SENDGRID_FROM_EMAIL: "office@example.com",
+    SENDGRID_FROM_NAME: "Test Office",
+    SENDGRID_SENDER_VERIFIED: "true",
+  };
+  const sendgrid = createSendGrid({
+    env: sgEnv,
+    fetchImpl: async () => new Response(JSON.stringify({
+      errors: [{
+        message: `The from address does not match a verified Sender Identity. Mail cannot be sent until this error is resolved. Visit ${docsUrl}`,
+        field: "from",
+        help: docsUrl,
+      }],
+    }), { status: 403 }),
+  });
+  const warns = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => { warns.push(args); originalWarn(...args); };
+  t.after(() => { console.warn = originalWarn; });
+
+  const h = await harness(t, { sendgrid, env: { ...sgEnv, BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });
+  const booked = await h.book("cleaning");
+  assert.equal(booked.status, 201, JSON.stringify(booked.data));
+  const id = booked.data.receipt.id;
+  const kvRows = await h.db.query("select key, value from bob.kv where key like 'email-notification:%'");
+  assert.ok(kvRows.some((row) => row.key === `email-notification:booking_report:${id}`));
+  for (const row of kvRows) assert.equal(JSON.stringify(row.value).includes("://"), false, row.key);
+
+  const eventRows = await h.db.query("select kind, data from bob.events where kind like 'activity.email_notification.%' or kind = 'activity.booking_report.result'");
+  assert.ok(eventRows.some((row) => row.kind === "activity.booking_report.result"));
+  assert.ok(eventRows.some((row) => row.kind.startsWith("activity.email_notification.")));
+  for (const row of eventRows) {
+    assert.equal(JSON.stringify(row.data).includes("://"), false, row.kind);
+    const text = describeActivity({ kind: row.kind.slice(9), details: row.data?.details || {} });
+    assert.equal(JSON.stringify(text).includes("://"), false, `${row.kind} activity text`);
+  }
+  assert.equal(JSON.stringify(warns).includes("://"), false, "console.warn");
+
+  const { master } = await masterSession(h);
+  const resent = await h.call("/api/admin/booking-report/resend", { method: "POST", cookie: master, body: { appointmentId: id } });
+  assert.equal(resent.status, 200, JSON.stringify(resent.data));
+  assert.equal(JSON.stringify(resent.data).includes("://"), false, "resend response");
+  const after = await h.store.kvGet(`email-notification:booking_report:${id}`);
+  assert.equal(JSON.stringify(after).includes("://"), false);
 });
 
 test("each booking-report skip reason is returned and logged", async (t) => {

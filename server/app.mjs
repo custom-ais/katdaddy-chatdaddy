@@ -234,7 +234,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
     providerStatus: Number.isInteger(result?.providerStatus) ? result.providerStatus : null,
     ...(result?.code ? { code: String(result.code).slice(0, 80) } : {}),
     ...(result?.error ? { error: sanitizeReportError(result.error) } : {}),
-    ...(result?.providerError ? { providerError: String(result.providerError).slice(0, 300) } : {}),
+    ...(result?.providerError ? { providerError: sanitizeReportError(result.providerError) } : {}),
   });
   const logBookingReportResult = async (appointmentId, result) => {
     const details = bookingReportLogDetails(appointmentId, result);
