@@ -45,7 +45,7 @@ test("Jobber tokens go in ChatDaddy's chatdaddy_jobber_tokens table when it exis
   const { createJobber } = await import("../server/jobber.mjs");
   const db = await createPgliteDb();
   t.after(() => db.close());
-  await db.exec(`create table public.chatdaddy_jobber_tokens (id smallint primary key default 1 check (id = 1), access_token text not null, refresh_token text not null, expires_at timestamptz, updated_at timestamptz not null default now())`);
+  await db.exec(`create table public.chatdaddy_jobber_tokens (id smallint primary key default 1 check (id = 1), access_token text, refresh_token text, expires_at timestamptz, updated_at timestamptz not null default now())`);
   const store = createStore(db);
   await store.init();
   const jwt = (exp) => `x.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.y`;

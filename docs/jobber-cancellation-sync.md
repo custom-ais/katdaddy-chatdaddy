@@ -14,11 +14,11 @@ Vercel calls three dedicated maintenance routes each morning: `/api/maintenance/
 
 ## Jobber subscriptions
 
-ChatDaddy uses the production `PUBLIC_ORIGIN` setting or the default destination shown here. After saving all nine subscriptions in the Jobber Developer Center, set `JOBBER_MANAGED_WEBHOOK_URL` in Vercel production to their exact HTTPS destination, including `/api/jobber/webhook`. With a connected account and an exact match, daily maintenance reports `jobberSubscriptions: "developer_center"`. This records the operator’s configuration and skips account-level registration. To confirm the topics themselves, open the app’s webhook settings in the Developer Center.
+ChatDaddy uses the production `PUBLIC_ORIGIN` setting or the default destination shown here. After saving all ten subscriptions in the Jobber Developer Center, set `JOBBER_MANAGED_WEBHOOK_URL` in Vercel production to their exact HTTPS destination, including `/api/jobber/webhook`. With a connected account and an exact match, daily maintenance reports `jobberSubscriptions: "developer_center"`. This records the operator’s configuration and skips account-level registration. To confirm the topics themselves, open the app’s webhook settings in the Developer Center.
 
-When `JOBBER_MANAGED_WEBHOOK_URL` is in `developer_center` mode, add these five topics in the Jobber Developer Center if they are not already registered: `VISIT_COMPLETE`, `JOB_UPDATE`, `INVOICE_CREATE`, `INVOICE_UPDATE`, and `INVOICE_DESTROY`. The original cancellation topics remain required.
+When `JOBBER_MANAGED_WEBHOOK_URL` is in `developer_center` mode, add these topics in the Jobber Developer Center if they are not already registered: `VISIT_COMPLETE`, `JOB_UPDATE`, `INVOICE_CREATE`, `INVOICE_UPDATE`, `INVOICE_DESTROY`, and `APP_DISCONNECT`. The original cancellation topics remain required. Marketplace review requires `APP_DISCONNECT`.
 
-When the setting is absent or points elsewhere, maintenance uses the account API. It reads the connected app account’s subscriptions first and creates only missing topic-and-URL matches. A retry after a partial registration starts by reading Jobber again. Maintenance reports `jobberSubscriptions: "ready"` when the API confirms all nine subscriptions.
+When the setting is absent or points elsewhere, maintenance uses the account API. It reads the connected app account’s subscriptions first and creates only missing topic-and-URL matches. A retry after a partial registration starts by reading Jobber again. Maintenance reports `jobberSubscriptions: "ready"` when the API confirms all ten subscriptions.
 
 The checked Jobber schema exposes `webhookSubscriptions` and `webhookSubscriptionCreate`. The installed app’s OAuth permissions determine whether Jobber allows those operations. If Jobber denies access, open **Manage Apps** in the Jobber Developer Center, select the app connected to ChatDaddy, and open its webhook settings. Register each topic with the same HTTPS destination. [Jobber webhook setup](https://developer.getjobber.com/docs/using_jobbers_api/setting_up_webhooks/)
 
@@ -33,6 +33,9 @@ The checked Jobber schema exposes `webhookSubscriptions` and `webhookSubscriptio
 | `INVOICE_CREATE` | `https://katdaddy-bookingbot.vercel.app/api/jobber/webhook` |
 | `INVOICE_UPDATE` | `https://katdaddy-bookingbot.vercel.app/api/jobber/webhook` |
 | `INVOICE_DESTROY` | `https://katdaddy-bookingbot.vercel.app/api/jobber/webhook` |
+| `APP_DISCONNECT` | `https://katdaddy-bookingbot.vercel.app/api/jobber/webhook` |
+
+`APP_DISCONNECT` looks up `bob.jobber_connections` by the payload `accountId` and nulls only that account’s access and refresh tokens, then sets `disconnected_at`. Repeat deliveries are no-ops. An unknown account is acknowledged with HTTP 200 and a log line that contains no tokens. If the disconnected account is DVS, ChatDaddy keeps the legacy `public.chatdaddy_jobber_tokens` `id=1` row and nulls its access token, refresh token, and expiry so a leftover token cannot keep the app connected and PR #95 rollback can still find the row. Apply `supabase/wave1_legacy_jobber_tokens_nullable.sql` so those columns accept nulls. While DVS stays connected, booking, refresh, and the dual-write to that legacy row are unchanged. A rollback to pre-#95 `origin/main` against that null-token row is audited in `docs/jobber-main-rollback-null-tokens.md`.
 
 The app needs read access to jobs, visits, and invoices. Jobber signs each delivery using the app’s existing OAuth client secret. The Vercel production environment must use the matching `JOBBER_CLIENT_SECRET`. The webhook accepts Jobber’s JSON payload and verifies its `X-Jobber-Hmac-SHA256` header against the raw request bytes. [Jobber webhook setup](https://developer.getjobber.com/docs/using_jobbers_api/setting_up_webhooks/)
 

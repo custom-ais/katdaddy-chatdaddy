@@ -128,7 +128,7 @@ function Connections({ config, onChange }: { config: any; onChange: (key: string
   };
   const [busy, setBusy] = useState(false);
   const disconnect = async () => {
-    if (!(await askConfirm({ danger: true, title: 'Disconnect Jobber?', message: 'Online booking pauses until you reconnect.', confirmLabel: 'Disconnect' }))) return;
+    if (!(await askConfirm({ danger: true, title: 'Disconnect Jobber?', message: "Online booking pauses until you reconnect. ChatDaddy's access to this Jobber account is removed.", confirmLabel: 'Disconnect' }))) return;
     setBusy(true);
     try { await mutate('/api/admin/jobber/disconnect', {}, 'POST', 'Jobber disconnected'); } catch (e) { showToast({ type: 'error', title: "Couldn't disconnect", description: (e as Error).message }); } finally { setBusy(false); }
   };
@@ -150,14 +150,15 @@ function Connections({ config, onChange }: { config: any; onChange: (key: string
     const on = name === 'Smart chat' ? config.aiAssistant !== false : key ? enabled(key) : true;
     const savedOn = name === 'Smart chat' ? data.config?.aiAssistant !== false : key ? data.config?.integrations?.[key] !== false : true;
     const draft = on !== savedOn || (name === 'Smart chat' && aiProvider !== (data.config?.aiProvider === 'openai' ? 'openai' : 'gemini'));
-    let status = !on ? 'Off' : name === 'Jobber' ? (i.jobber?.connected ? 'Connected' : i.jobber?.appConfigured ? 'Configured — connect account' : 'Setup required') : name === 'Smart chat' ? (ai?.configured ? 'Configured' : 'Setup required') : name === 'Maps' ? (i.maps?.configured || i.maps?.provider === 'google' ? 'Configured' : 'Setup required — Census only') : name === 'Database' ? (['supabase-rest', 'postgres'].includes(i.database) ? 'Configured' : 'Local test storage') : name === 'Server error history' ? 'History' : i[key]?.configured ? 'Configured' : 'Setup required';
+    let status = !on ? 'Off' : name === 'Jobber' ? (i.jobber?.connected ? 'Connected' : i.jobber?.reconnectRequired ? 'Reconnect required' : i.jobber?.appConfigured ? 'Configured — connect account' : 'Setup required') : name === 'Smart chat' ? (ai?.configured ? 'Configured' : 'Setup required') : name === 'Maps' ? (i.maps?.configured || i.maps?.provider === 'google' ? 'Configured' : 'Setup required — Census only') : name === 'Database' ? (['supabase-rest', 'postgres'].includes(i.database) ? 'Configured' : 'Local test storage') : name === 'Server error history' ? 'History' : i[key]?.configured ? 'Configured' : 'Setup required';
     const observedKey = name === 'Smart chat' ? 'assistant' : name === 'Database' ? 'database' : key;
     const observed = name === 'Maps' ? i.maps?.health : i.observed?.[observedKey];
     const fresh = on && !draft && observed?.stale !== true && observed?.fresh !== false && Number.isFinite(observed?.checkedAt) && observed.checkedAt > 0;
     const working = fresh && observed.status === 'healthy' && Number.isFinite(observed.lastSuccessAt) && observed.lastSuccessAt > 0;
-    if (working) status = ['sms', 'email'].includes(observedKey) ? 'Accepted recently — delivery unconfirmed' : 'API working — recent operation succeeded';
-    else if (fresh && observed.status === 'error') status = 'Recent operation failed';
-    return { label: status + (draft ? ' · unsaved draft' : ''), connected: status === 'Connected' || working, configured: status === 'Configured', checkedAt: fresh ? observed.checkedAt : null };
+    const jobberReconnect = name === 'Jobber' && Boolean(i.jobber?.reconnectRequired);
+    if (!jobberReconnect && working) status = ['sms', 'email'].includes(observedKey) ? 'Accepted recently — delivery unconfirmed' : 'API working — recent operation succeeded';
+    else if (!jobberReconnect && fresh && observed.status === 'error') status = 'Recent operation failed';
+    return { label: status + (draft ? ' · unsaved draft' : ''), connected: !jobberReconnect && (status === 'Connected' || working), configured: status === 'Configured', checkedAt: fresh ? observed.checkedAt : null };
   };
   const configureLinks: Record<string, [string, string][]> = {
     Jobber: [['Server environment', 'https://vercel.com/dashboard']],
@@ -171,8 +172,8 @@ function Connections({ config, onChange }: { config: any; onChange: (key: string
   };
   const rows: [string, boolean, React.ReactNode, React.ReactNode?][] = [
     ['Jobber', enabled('jobber') && !!i.jobber?.connected,
-      <>{!enabled('jobber') ? 'Off in these settings: online booking stays paused. Turning this off does not disconnect the saved account.' : i.jobber?.connected ? 'Account connected for the live calendar and scheduled visits.' : i.jobber?.appConfigured ? 'Not connected yet. Online booking stays off until it is.' : 'Unavailable: add JOBBER_CLIENT_ID, JOBBER_CLIENT_SECRET and JOBBER_REDIRECT_URI in the server environment.'}
-        {i.jobber?.appConfigured && <div className="mt-2">{i.jobber?.connected ? <button className={subtleButton} onClick={disconnect} disabled={busy}>Disconnect account</button> : <a className={primaryButton} href="/api/admin/jobber/connect">Connect Jobber account</a>}</div>}</>, switchFor('jobber', 'Jobber')],
+      <>{!enabled('jobber') ? 'Off in these settings: online booking stays paused. Turning this off does not disconnect the saved account.' : i.jobber?.connected ? 'Account connected for the live calendar and scheduled visits.' : i.jobber?.reconnectRequired ? 'Reconnect required. Jobber access was disconnected or revoked. Online booking stays off until the account is connected again.' : i.jobber?.appConfigured ? 'Not connected yet. Online booking stays off until it is.' : 'Unavailable: add JOBBER_CLIENT_ID, JOBBER_CLIENT_SECRET and JOBBER_REDIRECT_URI in the server environment.'}
+        {i.jobber?.appConfigured && <div className="mt-2">{i.jobber?.connected ? <button className={subtleButton} onClick={disconnect} disabled={busy}>Disconnect account</button> : <a className={primaryButton} href="/api/admin/jobber/connect">{i.jobber?.reconnectRequired ? 'Reconnect Jobber account' : 'Connect Jobber account'}</a>}</div>}</>, switchFor('jobber', 'Jobber')],
     ['Twilio Verify', false,
       <>{!enabled('verification') ? 'Off in these settings: required verification blocks online booking; it is never bypassed.' : i.verification?.configured ? 'Configuration present for booking codes by text or email. Delivery is not verified by this status.' : 'Unavailable: server-side Twilio Verify configuration is required. Online booking stays blocked.'}<p className="mt-1">Email verification verifies only email. Verify sends codes, not booking confirmations. Keys stay on the server.</p></>, switchFor('verification', 'verification')],
     ['Twilio appointment texts', false,
@@ -202,7 +203,7 @@ function Connections({ config, onChange }: { config: any; onChange: (key: string
       <div className="divide-y divide-slate-100">
         {rows.map(([name, _ok, detail, action]) => (
           <div key={name} className="flex flex-col sm:flex-row items-start justify-between gap-3 py-3">
-            <div className="flex items-start gap-3"><div><p className="text-sm font-extrabold text-slate-900">{name}</p><span className={`inline-flex my-1 rounded-full px-2 py-0.5 text-xs font-semibold ${statusFor(name).connected ? 'bg-emerald-50 text-emerald-800' : statusFor(name).configured ? 'bg-blue-50 text-blue-800' : 'bg-slate-100 text-slate-600'}`}>{statusFor(name).label}</span>{statusFor(name).checkedAt && <p className="text-xs text-slate-500">Last operation: {when(statusFor(name).checkedAt)}</p>}<div className="text-xs text-slate-500 leading-snug max-w-xl">{detail}{Object.prototype.hasOwnProperty.call(accounts, name) && <AccountIdentity account={accounts[name]} />}</div></div></div>
+            <div className="flex items-start gap-3"><div><p className="text-sm font-extrabold text-slate-900">{name}</p><span className={`inline-flex my-1 rounded-full px-2 py-0.5 text-xs font-semibold ${statusFor(name).connected ? 'bg-emerald-50 text-emerald-800' : name === 'Jobber' && i.jobber?.reconnectRequired ? 'bg-amber-50 text-amber-800' : statusFor(name).configured ? 'bg-blue-50 text-blue-800' : 'bg-slate-100 text-slate-600'}`}>{statusFor(name).label}</span>{statusFor(name).checkedAt && <p className="text-xs text-slate-500">Last operation: {when(statusFor(name).checkedAt)}</p>}<div className="text-xs text-slate-500 leading-snug max-w-xl">{detail}{Object.prototype.hasOwnProperty.call(accounts, name) && <AccountIdentity account={accounts[name]} />}</div></div></div>
             <div className="space-y-2">{action}{configureLinks[name] && <div className="flex flex-wrap gap-2">{configureLinks[name].map(([label, href]) => <a key={href} className={subtleButton} href={href} target="_blank" rel="noreferrer">Configure: {label}</a>)}</div>}</div>
           </div>
         ))}

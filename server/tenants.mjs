@@ -138,6 +138,9 @@ export async function backfillJobberConnection(db, { env = process.env, table = 
     await replaceSentinelJobberAccount(db, { tenantId });
     return { migrated: false, reason: "already_present" };
   }
+  // A marketplace disconnect must stay disconnected. Re-importing the legacy row
+  // would revive a token Jobber already invalidated.
+  if (existing?.disconnected_at) return { migrated: false, reason: "disconnected" };
   const legacy = await legacyTokenRow(db, table);
   if (!legacy?.refresh_token) return { migrated: false, reason: "no_legacy_tokens" };
   const account = await savedJobberAccount(db);

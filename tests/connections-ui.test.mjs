@@ -199,6 +199,16 @@ test('account lookup unavailable includes last check without asserting transport
  const html=renderToStaticMarkup(React.createElement(accountExports.AccountIdentity,{account:{status:'unavailable',checkedAt:1000}}));
  assert.match(html,/Account name unavailable at the last lookup/);assert.match(html,/checked/);assert.match(html,/not a connection or delivery test/);
 });
+test('revoked Jobber tokens still show Reconnect required after a recent successful check',()=>{
+ const observed={jobber:{status:'healthy',checkedAt:Date.now(),lastSuccessAt:Date.now(),stale:false}};
+ const html=renderConnections({aiAssistant:true,aiProvider:'gemini'}, {jobber:{connected:false,reconnectRequired:true,appConfigured:true},observed});
+ assert.match(html,/Reconnect required/);
+ assert.doesNotMatch(html,/API working — recent operation succeeded/);
+ assert.match(html,/bg-amber-50 text-amber-800/);
+ assert.match(html,/Reconnect Jobber account/);
+ assert.match(html,/href="\/api\/admin\/jobber\/connect"/);
+ assert.match(source,/ChatDaddy's access to this Jobber account is removed/);
+});
 test('fresh observed operations can be green without claiming message delivery; stale and draft cannot',()=>{
  const observed={sms:{status:'healthy',checkedAt:2000,lastSuccessAt:2000,stale:false},email:{status:'healthy',checkedAt:2000,lastSuccessAt:2000,stale:true},assistant:{status:'error',checkedAt:2000,stale:false}};
  const html=renderConnections({aiAssistant:true,aiProvider:'gemini'}, {sms:{configured:true},email:{configured:true},assistant:{providers:{gemini:{configured:true}}},observed});

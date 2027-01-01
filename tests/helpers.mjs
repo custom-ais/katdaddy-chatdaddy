@@ -151,6 +151,10 @@ export function fakeJobber({ connected = true } = {}) {
     },
     async disconnect() {
       j.isConnected = false;
+      return { disconnected: true, jobberNotified: false, reconnectRequired: true };
+    },
+    async connectionHealth() {
+      return { connected: j.isConnected, reconnectRequired: !j.isConnected };
     },
   };
   return j;
