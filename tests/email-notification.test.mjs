@@ -48,6 +48,22 @@ test('definite rejection remains permanent and generic while uncertain errors re
     assert.equal((await deliverEmailOnce(args)).prior.status,status);assert.equal(calls,1);
   }
 });
+test('rejected sends store the provider HTTP status and a short error-body summary',async()=>{
+  const h=setup();
+  const args={...h.args,sendEmail:async()=>{throw Object.assign(Error('The email provider rejected this request.'),{code:'SENDGRID_REJECTED',uncertain:false,httpStatus:403,bodySummary:'from address does not match a verified Sender Identity'});}};
+  const result=await deliverEmailOnce(args);
+  assert.equal(result.status,'rejected');
+  assert.equal(result.providerStatus,403);
+  assert.match(result.providerError,/verified Sender Identity/);
+  assert.equal((await h.args.store.kvGet('email-notification:appointment_confirmed:appt-1')).providerStatus,403);
+});
+test('stored provider error summaries scrub URLs',async()=>{
+  const h=setup();
+  const args={...h.args,sendEmail:async()=>{throw Object.assign(Error('The email provider rejected this request.'),{code:'SENDGRID_REJECTED',uncertain:false,httpStatus:403,bodySummary:'Visit https://sendgrid.com/docs/for-developers/sending-email/sender-identity/'});}};
+  const result=await deliverEmailOnce(args);
+  assert.equal(result.providerError.includes('://'),false);
+  assert.match(result.providerError,/\[address\]/);
+});
 
 test('missing or malformed acceptance never claims delivery or acceptance and never retries',async()=>{
   for(const response of [undefined,null,{}, {status:'sent'}, {messageId:'not-acceptance'}]) {

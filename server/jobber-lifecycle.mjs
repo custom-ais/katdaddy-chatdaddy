@@ -74,7 +74,8 @@ function scheduleChange(appointment, visit) {
   if (start === previousStart && end === previousEnd && !visitChanged) return null;
   return {
     start, end, visitId: visit.id,
-    rescheduled: start !== previousStart || end !== previousEnd,
+    previousStart, previousEnd,
+    rescheduled: start !== previousStart,
     rescheduledFrom: appointment.scheduledAt,
     rescheduledTo: new Date(start).toISOString(),
     durationMins: Math.round((end - start) / 60_000),
@@ -247,14 +248,14 @@ export async function applyLifecycleEvent({ store, jobber, sendgrid, env, clock 
 
   if (change?.rescheduled) {
     await notify(store, sendgrid, env, clock, current, "booking_rescheduled",
-      `${current.id}:${change.start}:${change.end}`, {
+      `${current.id}:${change.start}`, {
         subject: "ChatDaddy booking rescheduled in Jobber",
         text: [
           `Jobber rescheduled ChatDaddy booking ${current.id}.`,
           `Customer: ${customer}`,
           `Job number: ${jobNumber}`,
-          `Previous appointment: ${arizona(change.rescheduledFrom)} (Arizona time).`,
-          `New appointment: ${arizona(change.rescheduledTo)} (Arizona time).`,
+          `Previous appointment: ${arizona(change.previousStart)} – ${arizona(change.previousEnd)} (Arizona time).`,
+          `New appointment: ${arizona(change.start)} – ${arizona(change.end)} (Arizona time).`,
           linkLine,
         ].filter(Boolean).join("\n"),
       });

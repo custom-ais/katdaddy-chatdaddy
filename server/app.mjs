@@ -222,21 +222,61 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
     const day = (await store.kvGet("billing:cycle"))?.cycleStartDay;
     return Number.isInteger(day) ? day : 15;
   };
-  const sendBookingReport = async (appointment, config) => {
+  const sanitizeReportError = (error) => String(error?.message || error || "")
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "[address]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [hidden]")
+    .replace(/[A-Za-z0-9_.-]{32,}/g, "[hidden]")
+    .slice(0, 240);
+  const bookingReportLogDetails = (appointmentId, result) => ({
+    appointmentId: appointmentId || null,
+    status: result?.status || "unknown",
+    reason: result?.reason || "",
+    providerStatus: Number.isInteger(result?.providerStatus) ? result.providerStatus : null,
+    ...(result?.code ? { code: String(result.code).slice(0, 80) } : {}),
+    ...(result?.error ? { error: sanitizeReportError(result.error) } : {}),
+    ...(result?.providerError ? { providerError: sanitizeReportError(result.providerError) } : {}),
+  });
+  const logBookingReportResult = async (appointmentId, result) => {
+    const details = bookingReportLogDetails(appointmentId, result);
+    if (result?.status !== "accepted") console.warn("booking_report.result", details);
+    await store.log("booking_report.result", details, { level: result?.status === "accepted" ? "info" : "warning" }).catch(() => {});
+    return result;
+  };
+  const sendBookingReport = async (appointment, config, attempt = null) => {
     try {
       const to = bookingReportTo();
-      if (!to || appointment.source !== "ai_bot" || appointment.status !== "confirmed") return { status: "skipped" };
+      if (!to) return { status: "skipped", reason: "recipient_off" };
+      if (appointment.source !== "ai_bot") return { status: "skipped", reason: "not_ai_bot" };
+      if (appointment.status !== "confirmed") return { status: "skipped", reason: "not_confirmed" };
       const stored = await store.appointment(appointment.id);
       const current = stored ? { ...appointment, ...stored, status: stored.status || appointment.status } : appointment;
+      if (current.source !== "ai_bot") return { status: "skipped", reason: "not_ai_bot" };
+      if (current.status !== "confirmed") return { status: "skipped", reason: "not_confirmed" };
       const appointments = await reportBookings(store, await store.appointments());
-      if (!appointments.some(a => a.id === current.id && a.status === 'confirmed')) return { status: 'skipped' };
+      if (!appointments.some(a => a.id === current.id)) return { status: "skipped", reason: "excluded_tester" };
+      if (!appointments.some(a => a.id === current.id && a.status === "confirmed")) return { status: "skipped", reason: "not_confirmed" };
+      if (!(useSendGrid && Boolean(sendgrid?.configured))) return { status: "skipped", reason: "sender_unconfigured" };
       const totals = bookingTotals(appointments, current, { commissionCents, cycleStartDay: await bookingCycleStartDay() });
       return await deliverEmailOnce({ store, kind: "booking_report", id: current.id, to, clock,
-        enabled: true, configured: useSendGrid && Boolean(sendgrid?.configured),
+        enabled: true, configured: true,
         message: bookingReportEmail(current, totals, config),
-        sendEmail: async ({ to: recipient, ...content }) => sendgrid.sendEmail(recipient, content),
+        sendEmail: async ({ to: recipient, ...content }) => {
+          if (attempt) attempt.sent = true;
+          return sendgrid.sendEmail(recipient, content);
+        },
       });
-    } catch { return { status: "failed_or_uncertain", reason: "report_unavailable" }; }
+    } catch (error) {
+      const result = {
+        status: "failed_or_uncertain",
+        reason: "report_unavailable",
+        code: error?.code || null,
+        error: sanitizeReportError(error),
+        providerStatus: Number.isInteger(error?.httpStatus) ? error.httpStatus : null,
+      };
+      console.warn("booking_report.result", bookingReportLogDetails(appointment?.id, result));
+      await store.log("booking_report.result", bookingReportLogDetails(appointment?.id, result), { level: "warning" }).catch(() => {});
+      return result;
+    }
   };
   const notifyOwnerProblem = async (kind, appointment) => {
     try {
@@ -967,7 +1007,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
           { sessionId: String(token || "").slice(0, 16), level: sent(n.sms) || sent(n.email) ? "info" : "warning" }).catch(() => {});
       }
       await store.updateAppointment(appt);
-      await step("report", () => sendBookingReport(appt, c));
+      await logBookingReportResult(appt.id, await step("report", () => sendBookingReport(appt, c)));
       await step("dispatch", () => dispatch());
     }
     return { appt, pending };
@@ -1818,6 +1858,32 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
             return send(200, { status: error?.code === "SENDGRID_REJECTED" ? "rejected" : "failed", to });
           }
         }
+        if (method === "POST" && pathname === "/api/admin/booking-report/resend") {
+          await rate(req, "booking-report-resend", 10, 600_000);
+          const body = await readBody(req);
+          const id = String(body.appointmentId || body.id || "").trim();
+          if (!id || id.length > 200) fail(400, "Enter the appointment id.");
+          const appointment = await store.appointment(id);
+          if (!appointment) fail(404, "Appointment not found.");
+          const key = `email-notification:booking_report:${id}`;
+          const prior = await store.kvGet(key);
+          if (prior?.status === "accepted") {
+            await record(req, "booking_report.resend", { appointmentId: id, status: "accepted", resent: false });
+            return send(200, { appointmentId: id, resent: false, result: prior });
+          }
+          const attemptAt = Number(prior?.at);
+          const staleAttempt = prior?.status === "attempting" && (!Number.isFinite(attemptAt) || clock() - attemptAt > 10 * 60_000);
+          if (prior?.status === "attempting" && !staleAttempt) {
+            await record(req, "booking_report.resend", { appointmentId: id, status: "attempting", resent: false });
+            return send(200, { appointmentId: id, resent: false, result: prior });
+          }
+          if (prior) await store.kvDel(key);
+          const attempt = { sent: false };
+          const result = await logBookingReportResult(id, await sendBookingReport(appointment, await store.config(), attempt));
+          const stored = await store.kvGet(key);
+          await record(req, "booking_report.resend", { appointmentId: id, status: stored?.status || result?.status || "unknown", resent: attempt.sent });
+          return send(200, { appointmentId: id, resent: attempt.sent, result: stored || result });
+        }
         if(pathname==='/api/admin/owner-sms-consent'&&['GET','POST'].includes(method)) {
           if(method==='GET')return send(200,await ownerConsent.snapshot());
           const body=await readBody(req);
@@ -2215,7 +2281,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
             await notifyOwner(a, c);
             a.notifications = await sendConfirmations(a, c);
             await store.updateAppointment(a);
-            await sendBookingReport(a, c);
+            await logBookingReportResult(a.id, await sendBookingReport(a, c));
             await store.audit("appointment.resolved_in_jobber", id);
           } else if (b.outcome === "not_in_jobber") {
             a.jobberState = "not_created";

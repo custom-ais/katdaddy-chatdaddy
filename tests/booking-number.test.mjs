@@ -119,6 +119,19 @@ test("booking report uses the persisted cycle number after earlier rows are canc
   assert.equal(totals.month.revenueCents, 35800);
 });
 
+test("a booking_number assignment failure stays non-fatal and leaves the number empty", async (t) => {
+  const { pg, store } = await fixture(t);
+  await store.insertAppointment(appointment("pending", "2026-09-21T20:00:00Z", { status: "confirming" }), { status: "confirming" });
+  await pg.query("drop table bob.booking_counters");
+  const pending = await store.appointment("pending");
+  pending.status = "confirmed";
+  pending.revision = 2;
+  await store.updateAppointment(pending, 1);
+  const saved = await store.appointment("pending");
+  assert.equal(saved.status, "confirmed");
+  assert.equal(saved.bookingNumber, undefined);
+});
+
 test("booking numbers assign over the Supabase REST adapter", async (t) => {
   const { store } = await fixture(t, { rest: true });
   await store.insertAppointment(appointment("R1", "2026-09-21T20:00:00Z"));

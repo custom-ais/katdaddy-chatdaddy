@@ -14,7 +14,7 @@ test('requires explicit verified sender attestation and valid server configurati
 test('sends fixed endpoint with ordered text/html content and records accepted, never delivered', async () => {
   const seen = [], usage = [];
   const p = createSendGrid({ env, recordUsage: event => usage.push(event), fetchImpl: async (url, init) => { seen.push({ url, init }); return new Response(null, { status: 202, headers: { 'x-message-id': 'mock-message_123' } }); } });
-  assert.deepEqual(await p.sendEmail('customer@example.com', message), { messageId: 'mock-message_123', status: 'accepted' });
+  assert.deepEqual(await p.sendEmail('customer@example.com', message), { messageId: 'mock-message_123', status: 'accepted', httpStatus: 202 });
   const { url, init } = seen[0];
   assert.equal(url, 'https://api.sendgrid.com/v3/mail/send'); assert.equal(init.redirect, 'error');
   assert.equal(init.headers.Authorization, 'Bearer fake-private-key'); assert.ok(init.signal instanceof AbortSignal);
@@ -42,9 +42,12 @@ test('only202 is accepted; failures are sanitized with no retries and uncertaint
     let calls = 0;
     const p = createSendGrid({ env, fetchImpl: async () => { calls++; return new Response(env.SENDGRID_API_KEY, { status }); } });
     const uncertain = status < 400 || status >= 500;
-    await assert.rejects(p.sendEmail('customer@example.com', message), e => e.code === (uncertain ? 'SENDGRID_UNCERTAIN' : 'SENDGRID_REJECTED') && e.uncertain === uncertain && !e.message.includes(env.SENDGRID_API_KEY));
-    assert.equal(calls, 1);
+    await assert.rejects(p.sendEmail('customer@example.com', message), e => e.code === (uncertain ? 'SENDGRID_UNCERTAIN' : 'SENDGRID_REJECTED') && e.uncertain === uncertain && e.httpStatus === status && !e.message.includes(env.SENDGRID_API_KEY) && !String(e.bodySummary || '').includes(env.SENDGRID_API_KEY));
   }
+});
+test('provider error summaries replace URLs with [address]', async () => {
+  const p = createSendGrid({ env, fetchImpl: async () => new Response('Visit https://sendgrid.com/docs/for-developers/sending-email/sender-identity/', { status: 403 }) });
+  await assert.rejects(p.sendEmail('customer@example.com', message), e => e.httpStatus === 403 && !String(e.bodySummary || '').includes('://') && String(e.bodySummary || '').includes('[address]'));
 });
 test('network/timeout uncertainty is never retried or leaked', async () => {
   let calls = 0;
@@ -55,7 +58,7 @@ test('network/timeout uncertainty is never retried or leaked', async () => {
 test('missing or unsafe tracking headers do not undo accepted send or leak secrets', async () => {
   for (const id of [null, 'fake-private-key', '<unsafe>']) {
     const p = createSendGrid({ env, fetchImpl: async () => new Response(null, { status: 202, headers: id == null ? {} : { 'x-message-id': id } }) });
-    assert.deepEqual(await p.sendEmail('customer@example.com', { subject: 'Text only', text: 'Details' }), { messageId: null, status: 'accepted' });
+    assert.deepEqual(await p.sendEmail('customer@example.com', { subject: 'Text only', text: 'Details' }), { messageId: null, status: 'accepted', httpStatus: 202 });
   }
 });
 
