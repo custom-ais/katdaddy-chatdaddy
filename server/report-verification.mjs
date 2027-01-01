@@ -112,6 +112,7 @@ function verify(appointment, record, now) {
 // A retryable failure must keep every row visible without turning a local
 // confirmation, elapsed appointment or issued invoice into a billable job.
 export async function verifyReportAppointments({ appointments, jobber, now = Date.now(), signal = AbortSignal.timeout(15_000) }) {
+  signal ??= AbortSignal.timeout(15_000);
   const results = new Map(), groups = new Map();
   for (const appointment of appointments) {
     results.set(appointment.id, verify(appointment, null, now));

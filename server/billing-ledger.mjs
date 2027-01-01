@@ -4,6 +4,7 @@ import { waitForRequestLock } from './request-lock.mjs';
 import { inOtherAccount } from './jobber-account.mjs';
 import { verifyReportAppointments } from './report-verification.mjs';
 import { reportBookings } from './report-bookings.mjs';
+import { combineAbortSignals, currentMaintenanceDeadline, raceDeadline } from './maintenance.mjs';
 
 const stateKey = 'billing:cycle';
 const statementKey = period => 'billing:statement:' + period;
@@ -49,12 +50,15 @@ export function createBillingLedger({ store, jobber, commissionCents, clock = Da
     return reportBookings(store, rows.map(({ id, status, data }) => ({ ...data, id, status })).filter(a => !inOtherAccount(a, account)));
   };
 
-  async function report({ changeDay, period, currentStatement = false } = {}) {
+  async function report({ changeDay, period, currentStatement = false, signal, deadline } = {}) {
     if (changeDay !== undefined && (!Number.isInteger(changeDay) || changeDay < 1 || changeDay > 28)) {
       throw Object.assign(new Error('Choose a billing start day from 1 through 28.'), { status: 400 });
     }
     let connected = null;
-    try { connected = await (jobber?.connectedAccount ? jobber.connectedAccount() : jobber?.accountIdentity?.()); }
+    try {
+      const lookup = jobber?.connectedAccount ? jobber.connectedAccount() : jobber?.accountIdentity?.();
+      connected = lookup ? await raceDeadline(lookup) : null;
+    }
     catch { /* Retain the last known company during an outage, without claiming a live verification. */ }
     const account = connected?.id ? connected : await store.kvGet('jobber:account');
     const visible = s => !account?.id || !s.jobberAccountId || s.jobberAccountId === account.id;
@@ -70,11 +74,12 @@ export function createBillingLedger({ store, jobber, commissionCents, clock = Da
       const [appointments, closed, cycle] = await Promise.all([readAppointments(account), readClosedStatements(store, account), store.kvGet(stateKey)]);
       const candidates = verificationCandidates(appointments, closed, cycle?.start ?? initialStart(clock()));
       if (candidates.length) {
-        const results = await verifyReportAppointments({ appointments: candidates, jobber, now: clock() });
+        const verifySignal = combineAbortSignals(signal, currentMaintenanceDeadline()?.signal, AbortSignal.timeout(15_000));
+        const results = await verifyReportAppointments({ appointments: candidates, jobber, now: clock(), signal: verifySignal });
         for (const a of candidates) observed.set(a.id, { original: a, check: results.get(a.id) });
       }
     }
-    const lock = await waitForRequestLock(store, stateKey);
+    const lock = await waitForRequestLock(store, stateKey, currentMaintenanceDeadline() ? { waitMs: 2_000 } : {});
     try {
       const now = clock(), today = phoenixDate(new Date(now));
       let state = await store.kvGet(stateKey);

@@ -10,7 +10,7 @@ The billing cycle defaults to the 15th through the 14th in Arizona time. Each Ch
 
 If a closed statement already charged for a cancelled booking, the next open statement credits the amount originally charged. This also applies to charges issued under the earlier per-booking policy. Previous statements retain the amounts originally issued.
 
-Vercel calls `/api/maintenance/billing` daily at 07:05 UTC. Configure a random `CRON_SECRET` in the Vercel production environment before deploying. The first run of a new cycle saves the itemized statement. Opening Billing also catches up any missed close. Select the closed date range and choose **Download itemized CSV** to get an invoice attachment.
+Vercel calls three dedicated maintenance routes each morning: `/api/maintenance/billing-report` at 07:05 UTC, `/api/maintenance/jobber-maintain` at 07:10 UTC, and `/api/maintenance/jobber-subscriptions` at 07:15 UTC. Each run requires the production `CRON_SECRET` bearer token, stops at a 45-second deadline, and resumes unfinished Jobber work from saved cursors. `GET /api/maintenance/billing` remains available for a combined pass and returns HTTP 202 with `partial: true` when the deadline is reached. Configure a random `CRON_SECRET` in the Vercel production environment before deploying. The first run of a new cycle saves the itemized statement. Opening Billing also catches up any missed close. Select the closed date range and choose **Download itemized CSV** to get an invoice attachment.
 
 ## Jobber subscriptions
 

@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { currentMaintenanceDeadline, raceDeadline } from './maintenance.mjs';
 const KINDS = new Set(['appointment_confirmed', 'approval_pending', 'booking_report', 'client_report', 'booking_cancelled', 'booking_rescheduled', 'booking_completed', 'booking_invoiced', 'after_hours_request', 'commercial_request']);
 const normalizeRecipient = value => {
   const address = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -29,7 +30,8 @@ export async function deliverEmailOnce({ store, kind, id, to, enabled, configure
   const recipient = normalizeRecipient(to);
   if (!KINDS.has(kind) || typeof id !== 'string' || !id.trim() || id.length > 200 || !recipient) return { status: 'rejected', reason: 'invalid_notification' };
   const key = `email-notification:${kind}:${id}`;
-  const record = { status: 'attempting', kind, recordId: id, recipientHash: createHash('sha256').update(recipient).digest('hex'), provider, at: clock(), delivery: 'not_confirmed' };
+  const owner = randomUUID();
+  const record = { status: 'attempting', owner, sendStarted: false, kind, recordId: id, recipientHash: createHash('sha256').update(recipient).digest('hex'), provider, at: clock(), delivery: 'not_confirmed' };
   try {
     const rows = await store.db.query('insert into bob.kv(key,value,expires) values($1,$2::jsonb,null) on conflict (key) do nothing returning key', [key, JSON.stringify(record)]);
     if (!rows.length) {
@@ -38,20 +40,42 @@ export async function deliverEmailOnce({ store, kind, id, to, enabled, configure
       return { status: 'already_attempted', prior };
     }
   } catch { return { status: 'failed_or_uncertain', reason: 'claim_failed', delivery: 'not_confirmed' }; }
+  if (currentMaintenanceDeadline()?.expired()) {
+    await releaseUnsentEmailClaim(store, key, owner);
+    return { status: 'skipped', reason: 'deadline_before_send', owner, sendStarted: false };
+  }
+  const started = { ...record, sendStarted: true };
+  try { await store.kvSet(key, started); } catch {}
   let result;
+  const sending = Promise.resolve().then(() => sendEmail({ ...message, to: recipient }));
   try {
-    const response = await sendEmail({ ...message, to: recipient });
+    const response = await raceDeadline(sending);
     result = response?.rejected === true
-      ? { ...record, status: 'rejected', reason: 'provider_rejected', ...providerDetail(response) }
+      ? { ...started, status: 'rejected', reason: 'provider_rejected', ...providerDetail(response) }
       : response?.status === 'accepted'
-        ? { ...record, status: 'accepted', messageId: response?.messageId || response?.id || null, ...providerDetail(response) }
-        : { ...record, status: 'failed_or_uncertain', reason: 'invalid_provider_response', ...providerDetail(response) };
+        ? { ...started, status: 'accepted', messageId: response?.messageId || response?.id || null, ...providerDetail(response) }
+        : { ...started, status: 'failed_or_uncertain', reason: 'invalid_provider_response', ...providerDetail(response) };
   } catch (error) {
-    result = { ...record, status: (error?.rejected === true || (error?.code === 'SENDGRID_REJECTED' || error?.code === 'GMAIL_REJECTED') && error?.uncertain === false) ? 'rejected' : 'failed_or_uncertain', reason: (error?.rejected === true || (error?.code === 'SENDGRID_REJECTED' || error?.code === 'GMAIL_REJECTED') && error?.uncertain === false) ? 'provider_rejected' : 'provider_request_failed', ...providerDetail(error) };
+    result = { ...started, status: (error?.rejected === true || (error?.code === 'SENDGRID_REJECTED' || error?.code === 'GMAIL_REJECTED') && error?.uncertain === false) ? 'rejected' : 'failed_or_uncertain', reason: (error?.rejected === true || (error?.code === 'SENDGRID_REJECTED' || error?.code === 'GMAIL_REJECTED') && error?.uncertain === false) ? 'provider_rejected' : 'provider_request_failed', ...providerDetail(error) };
   }
   // Never clear the permanent claim or roll back booking. Provider HTTP status and a
   // short error-body summary are stored so a rejected send can be diagnosed.
   try { await store.kvSet(key, result); } catch {}
+  sending.then(async response => {
+    if (response?.status !== 'accepted') return;
+    const current = await store.kvGet(key).catch(() => null);
+    if (current?.owner === owner && current.status !== 'accepted') {
+      await store.kvSet(key, { ...started, status: 'accepted', messageId: response?.messageId || response?.id || null, ...providerDetail(response) }).catch(() => {});
+    }
+  }).catch(() => {});
   try { await store.log(`email_notification.${result.status}`, { kind, recordId: id, provider, status: result.status, delivery: result.delivery, ...(result.providerStatus != null ? { providerStatus: result.providerStatus } : {}), ...(result.providerError ? { providerError: result.providerError } : {}) }, { level: result.status === 'accepted' ? 'info' : 'warning' }); } catch {}
   return result;
+}
+
+export async function releaseUnsentEmailClaim(store, key, owner) {
+  if (!owner) return false;
+  const receipt = await store.kvGet(key).catch(() => null);
+  if (receipt?.owner !== owner || receipt.sendStarted === true || receipt.status === 'accepted') return false;
+  await store.kvDel(key);
+  return true;
 }

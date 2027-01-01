@@ -48,6 +48,7 @@ import { chatTurn } from "./chat.mjs";
 import { createClientReports } from './client-reports.mjs';
 import { clientReportCsv, clientReportFilename } from './client-report.mjs';
 import { createBillingLedger } from './billing-ledger.mjs';
+import { authorizeCron, isMaintenancePath, MAINTENANCE_PATHS, runMaintenanceRoute } from './maintenance.mjs';
 import { billingStatementCsv, setBookingStatus } from './billing-statement.mjs';
 import { createCancellationSync } from './cancellation-sync.mjs';
 import { accountMatch, inOtherAccount, accountSwitchedAt, inboxInOtherAccount } from "./jobber-account.mjs";
@@ -1063,22 +1064,12 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
       }
     }
     try {
-      if (method === 'GET' && ['/api/maintenance/billing', '/api/maintenance/reports'].includes(pathname)) {
-        if (!env.CRON_SECRET || !safeEqual(req.headers.authorization || '', 'Bearer ' + env.CRON_SECRET)) fail(401, 'Cron authorization required.');
+      if (method === 'GET' && isMaintenancePath(pathname)) {
+        if (!authorizeCron(req, env)) fail(401, 'Cron authorization required.');
         await store.init();
-        if (pathname === '/api/maintenance/reports') return send(200, { ok: true, report: await reports.runDue() });
-        // Run the close independently so a busy Jobber account cannot delay the invoice.
-        const tasks = await Promise.allSettled([
-          billing.report({ currentStatement: true }),
-          jobberSync.maintain(),
-          jobberSync.checkSubscriptions(),
-        ]);
-        if (tasks[0].status === 'rejected') fail(503, 'The billing statement could not be finalized.');
-        if (tasks[1].status === 'rejected') fail(503, 'Jobber booking reconciliation needs another pass.');
-        const { ownerEmailReady } = tasks[1].value;
-        if (tasks[2].status === 'rejected') return send(503, { ok: false, ownerEmailReady, jobberSubscriptions: 'needs_attention',
-          error: 'Jobber did not confirm the webhook subscriptions. Check the app in the Jobber Developer Center.' });
-        return send(200, { ok: true, ownerEmailReady, jobberSubscriptions: tasks[2].value?.state || 'skipped' });
+        if (pathname === MAINTENANCE_PATHS.reports) return send(200, { ok: true, report: await reports.runDue() });
+        const result = await runMaintenanceRoute({ pathname, store, billing, jobberSync, env, clock });
+        return send(result.status, result.body);
       }
       await store.init();
       if (Math.random() < 0.05) store.cleanup().catch(() => {});

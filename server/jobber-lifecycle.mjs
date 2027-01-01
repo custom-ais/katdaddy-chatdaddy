@@ -1,6 +1,7 @@
 import { cancellationTopics, lifecycleTopics } from "./jobber-cancellations.mjs";
 import { verifyReportAppointments } from "./report-verification.mjs";
-import { deliverEmailOnce } from "./email-notification.mjs";
+import { deliverEmailOnce, releaseUnsentEmailClaim } from "./email-notification.mjs";
+import { currentMaintenanceDeadline } from "./maintenance.mjs";
 
 const active = new Set(["confirmed", "in_progress", "completed"]);
 const issued = new Set(["PAID", "AWAITING_PAYMENT", "PAST_DUE", "SENT_NOT_DUE", "BAD_DEBT"]);
@@ -163,13 +164,22 @@ async function ownerEmailDelivery(store, sendgrid, env) {
 }
 
 async function notify(store, sendgrid, env, clock, appointment, kind, id, message) {
+  currentMaintenanceDeadline()?.throwIfExpired();
   const delivery = await ownerEmailDelivery(store, sendgrid, env);
+  const key = `email-notification:${kind}:${id}`;
   const result = await deliverEmailOnce({
     store, kind, id, ...delivery, clock, message,
     provider: String(env.BOOKING_EMAIL_PROVIDER || "").trim().toLowerCase() === "gmail" ? "Gmail" : "SendGrid",
-    sendEmail: ({ to, ...body }) => sendgrid.sendEmail(to, body),
+    sendEmail: ({ to, ...body }) => sendgrid.sendEmail(to, { ...body, signal: currentMaintenanceDeadline()?.signal }),
   });
   if (result.reason === "claim_failed") throw new Error("Lifecycle email claim failed.");
+  if (result.reason === "deadline_before_send") {
+    await releaseUnsentEmailClaim(store, key, result.owner);
+    currentMaintenanceDeadline()?.throwIfExpired();
+  }
+  if (currentMaintenanceDeadline()?.expired() && result.status !== "accepted") {
+    currentMaintenanceDeadline()?.throwIfExpired();
+  }
   return result;
 }
 

@@ -3,6 +3,7 @@
 import nodemailer from 'nodemailer';
 import { reportProviderUsage } from './provider-usage.mjs';
 import { mailbox } from './sendgrid.mjs';
+import { currentMaintenanceDeadline } from './maintenance.mjs';
 
 const failure = (code, message, uncertain = false) => Object.assign(new Error(message), { code, uncertain });
 const appPassword = (value) => String(value || '').replace(/\s+/g, '');
@@ -30,7 +31,7 @@ export function createGmailSmtp({ env = process.env, recordUsage, createTranspor
 
   const transportFactory = createTransport || ((options) => nodemailer.createTransport(options));
 
-  async function sendEmail(to, { subject, html, text, reportCsv } = {}) {
+  async function sendEmail(to, { subject, html, text, reportCsv, signal } = {}) {
     if (!configured) throw failure('GMAIL_NOT_CONFIGURED', 'A Gmail SMTP sender is not configured.');
     const content = [];
     if (typeof text === 'string' && text.trim()) content.push(text);
@@ -59,7 +60,7 @@ export function createGmailSmtp({ env = process.env, recordUsage, createTranspor
 
     let info;
     try {
-      info = await transporter.sendMail({
+      const sending = transporter.sendMail({
         from: name ? { name, address: from } : from,
         to,
         subject,
@@ -67,6 +68,16 @@ export function createGmailSmtp({ env = process.env, recordUsage, createTranspor
         html: typeof html === 'string' ? html : undefined,
         attachments,
       });
+      info = signal
+        ? await Promise.race([
+          sending,
+          new Promise((_, reject) => {
+            const fail = () => reject(Object.assign(new Error('Maintenance deadline reached.'), { code: 'MAINTENANCE_DEADLINE' }));
+            if (signal.aborted) fail();
+            else signal.addEventListener('abort', fail, { once: true });
+          }),
+        ])
+        : await sending;
     } catch (cause) {
       const code = Number(cause?.responseCode);
       const summary = summarizeProviderBody(cause?.response || cause?.message || '', [pass, user]);
@@ -96,8 +107,16 @@ export function createGmailSmtp({ env = process.env, recordUsage, createTranspor
     let messageId = null;
     const candidate = typeof info?.messageId === 'string' ? info.messageId.replace(/^<|>$/g, '') : '';
     if (/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]{1,200}$/.test(candidate) && !candidate.includes(pass)) messageId = candidate;
-    await reportProviderUsage(recordUsage, 'gmail', 'email', { requests: 1, emails: 1 });
-    return { messageId, status: 'accepted', httpStatus: 250 };
+    const acceptedResult = { messageId, status: 'accepted', httpStatus: 250 };
+    const usage = reportProviderUsage(recordUsage, 'gmail', 'email', { requests: 1, emails: 1 });
+    const deadline = currentMaintenanceDeadline();
+    if (deadline) {
+      await Promise.race([usage, new Promise(resolve => {
+        if (deadline.expired()) resolve();
+        else deadline.signal.addEventListener('abort', resolve, { once: true });
+      })]);
+    } else await usage;
+    return acceptedResult;
   }
 
   return { configured, sendEmail, provider: 'Gmail' };
