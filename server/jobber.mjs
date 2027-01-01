@@ -110,7 +110,6 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, ...body }),
-      signal: maintenanceRequestSignal(undefined, { attemptMs: 20_000 }),
     });
     const json = await response.json().catch(() => ({}));
     if (!response.ok || !json.access_token) {
@@ -160,6 +159,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
           forgetPerRequest("jobber:tokens");
           const latest = (await loadTokens()) || current;
           if (latest.accessToken !== current.accessToken && latest.expiresAt - 120_000 > Date.now()) return latest;
+          currentMaintenanceDeadline()?.throwIfExpired();
           const tokens = await postToken({ grant_type: "refresh_token", refresh_token: latest.refreshToken });
           await tokenStore.save(tokens);
           forgetPerRequest("jobber:tokens");

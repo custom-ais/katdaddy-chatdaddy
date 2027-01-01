@@ -124,9 +124,12 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
         if (!matched && !work.attempts && clock() - work.received < 60_000) {
           await store.kvSet(key,{...work,attempts:1,next:clock()+60_000});
         } else await store.kvSet(key,{state:'done'}, 30 * 86400);
-      } catch {
+      } catch (error) {
         const attempts = work.attempts + 1;
-        await store.kvSet(key,{...work,attempts,next:clock()+Math.min(days, 60_000 * 2 ** Math.min(attempts,10))});
+        const delay = error?.code === 'MAINTENANCE_DEADLINE' || currentMaintenanceDeadline()?.expired()
+          ? 0
+          : Math.min(days, 60_000 * 2 ** Math.min(attempts, 10));
+        await store.kvSet(key,{...work,attempts,next:clock()+delay});
         throw new Error('Jobber cancellation sync will retry.');
       }
     } finally { await store.releaseLease(key,owner); }
@@ -175,14 +178,19 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
       and (value->>'next')::bigint <= $1 and key > $2 order by key limit 40`,[clock(), queueCursor]);
     for (const {key} of queued) {
       if (expired()) { partial = true; break; }
-      try { await processEvent(key); }
-      catch { /* each failed event has a durable next attempt */ }
-      counts.queued++;
-      await store.kvSet('jobber:maintain:queue-cursor', key);
+      try {
+        await processEvent(key);
+        counts.queued++;
+        await store.kvSet('jobber:maintain:queue-cursor', key);
+      } catch {
+        // each failed event has a durable next attempt; keep the cursor on the unfinished item
+        if (expired()) { partial = true; break; }
+      }
       if (expired()) { partial = true; break; }
     }
     if (!partial && !queued.length) await store.kvDel('jobber:maintain:queue-cursor');
     else if (!partial && queued.length < 40) await store.kvDel('jobber:maintain:queue-cursor');
+    if (expired()) return { ownerEmailReady: false, partial: true, counts };
 
     const emailCursor = await store.kvGet('jobber:maintain:email-cursor') || '';
     const waiting = await store.db.query(`select data from bob.appointments where data->>'cancellationSource'='jobber'
@@ -199,6 +207,7 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
       if (expired()) { partial = true; break; }
     }
     if (!partial && waiting.length < 30) await store.kvDel('jobber:maintain:email-cursor');
+    if (expired()) return { ownerEmailReady: false, partial: true, counts };
 
     // Rotate across linked active appointments, even when activity on new bookings is high.
     // A missing calendar entry is never sufficient evidence to cancel a booking.
@@ -213,6 +222,7 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
       await store.kvSet('jobber:cancel-recovery-cursor',a.id);
       if (expired()) { partial = true; break; }
     }
+    if (expired()) return { ownerEmailReady: false, partial: true, counts };
     const delivery = await ownerEmailDelivery();
     return { ownerEmailReady: delivery.enabled && delivery.configured, partial, counts };
   }

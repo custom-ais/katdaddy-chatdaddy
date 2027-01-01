@@ -303,6 +303,176 @@ test('combined billing maintenance returns a partial status instead of hanging p
   assert.ok(MAINTENANCE_DEADLINE_MS <= 45_000);
 });
 
+test('a hung lifecycle email stops at the deadline, releases the lease, and retries once', async t => {
+  const db = await createPgliteDb();
+  t.after(() => db.close());
+  const store = createStore(db);
+  await store.init();
+  await db.query(`insert into bob.auth_users(id,email,name,role,status,password_salt,password_hash,created,updated)
+    values('owner','owner@example.test','Test Owner','master','active','test','test',0,0)`);
+  const start = '2026-12-03T18:00:00.000Z';
+  await store.insertAppointment({
+    id: 'DVS-LIFE-HANG', source: 'ai_bot', status: 'confirmed', customerName: 'Lifecycle Customer',
+    createdAt: '2026-11-24T12:00:00.000Z', scheduledAt: start, durationMins: 60, revision: 1,
+    technicianId: 'tech-ryan', package: 'Premium',
+    jobber: { accountId: 'account-A', jobId: 'job-1', visitId: 'visit-1', jobNumber: 7802 },
+  });
+  const completedVisit = { id: 'visit-1', isComplete: true, completedAt: '2026-12-03T19:05:00.000Z', visitStatus: 'COMPLETED', startAt: start, endAt: '2026-12-03T19:00:00.000Z' };
+  const job = {
+    accountId: 'account-A',
+    job: {
+      id: 'job-1', jobNumber: 7802, jobStatus: 'archived', completedAt: '2026-12-03T19:05:00.000Z',
+      visits: { nodes: [completedVisit], pageInfo: { hasNextPage: false } },
+      invoices: { nodes: [], pageInfo: { hasNextPage: false } },
+      visitGenerationInProgress: false, visitReschedulingInProgress: false,
+    },
+  };
+  let sends = 0;
+  let hang = true;
+  const sendgrid = {
+    configured: true,
+    async sendEmail(_to, message = {}) {
+      sends++;
+      if (!hang) return { status: 'accepted', messageId: 'mail-' + sends };
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 5_000);
+        const abort = () => { clearTimeout(timer); reject(Object.assign(new Error('aborted'), { name: 'AbortError', code: 'MAINTENANCE_DEADLINE' })); };
+        if (message.signal?.aborted) abort();
+        else message.signal?.addEventListener('abort', abort, { once: true });
+      });
+      return { status: 'accepted', messageId: 'late' };
+    },
+  };
+  const jobber = {
+    readReportJobs: async ids => new Map(ids.map(id => [id, id === 'job-1' ? job : null]).filter(([, record]) => record)),
+    readVisitJob: async id => ({ accountId: 'account-A', visit: { id, job: { id: 'job-1' } }, jobId: 'job-1' }),
+    readCancellationJob: async id => ({ accountId: 'account-A', job: { id, visitGenerationInProgress: false, visitReschedulingInProgress: false, visits: { nodes: [completedVisit], pageInfo: { hasNextPage: false } } } }),
+    accountIdentity: async () => ({ id: 'account-A' }),
+  };
+  const env = { BOOKING_EMAIL_PROVIDER: 'sendgrid' };
+  const sync = createCancellationSync({ store, jobber, sendgrid, env, clock: () => Date.now() });
+  const key = await sync.enqueue({ appId: 'app-A', accountId: 'account-A', topic: 'VISIT_COMPLETE', itemId: 'visit-1', occurredAt: '2026-12-03T19:06:00.000Z' });
+  const deadline = createMaintenanceDeadline({ budgetMs: 400 });
+  const started = Date.now();
+  const first = await withMaintenanceDeadline(deadline, () => sync.maintain({ deadline: deadline.expiresAt, signal: deadline.signal }));
+  deadline.dispose();
+  assert.equal(first.partial, true);
+  assert.ok(Date.now() - started < 900, `hung lifecycle email overran the budget: ${Date.now() - started}ms`);
+  const lease = await store.db.query('select key from bob.kv where key=$1', ['lock:' + key]);
+  assert.equal(lease.length, 0);
+  const pending = await store.kvGet(key);
+  assert.equal(pending?.state, 'pending');
+  hang = false;
+  await store.kvSet(key, { ...pending, next: Date.now() - 1 });
+  const second = await sync.maintain({ deadline: Date.now() + 5_000 });
+  assert.equal(second.partial, false);
+  assert.equal((await store.kvGet('email-notification:booking_completed:DVS-LIFE-HANG'))?.status, 'accepted');
+  const acceptedSends = sends;
+  await sync.maintain({ deadline: Date.now() + 5_000 });
+  assert.equal(sends, acceptedSends);
+});
+
+test('a Jobber token refresh finishes and persists rotated tokens after the deadline', async () => {
+  let saved = { accessToken: 'old-access', refreshToken: 'old-refresh', expiresAt: Date.now() - 1_000, savedAt: Date.now() - 10_000 };
+  let refreshAborted = false;
+  let refreshStarted;
+  const began = new Promise(resolve => { refreshStarted = resolve; });
+  const api = createJobber({
+    store: { kvGet: async () => null, kvSet: async () => {}, lock: async () => true, unlock: async () => {} },
+    env: { JOBBER_CLIENT_ID: 'fake-client', JOBBER_CLIENT_SECRET: 'fake-secret', JOBBER_REDIRECT_URI: 'https://example.com/callback' },
+    tokens: {
+      load: async () => saved,
+      save: async tokens => { saved = tokens; },
+    },
+    fetchImpl: async (url, init) => {
+      if (String(url).includes('/oauth/token')) {
+        refreshStarted();
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 250);
+          init.signal?.addEventListener('abort', () => {
+            refreshAborted = true;
+            clearTimeout(timer);
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          }, { once: true });
+        });
+        return new Response(JSON.stringify({ access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: { account: { id: 'ACCOUNT-TEST', name: 'Test Company' } } }), { status: 200 });
+    },
+  });
+  const deadline = createMaintenanceDeadline({ budgetMs: 40 });
+  const running = withMaintenanceDeadline(deadline, () => api.accountIdentity());
+  await began;
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(deadline.expired(), true);
+  await running.catch(() => {});
+  deadline.dispose();
+  assert.equal(refreshAborted, false);
+  assert.equal(saved.accessToken, 'new-access');
+  assert.equal(saved.refreshToken, 'new-refresh');
+});
+
+test('after the deadline, maintain only saves cursors and releases leases', async t => {
+  const db = await createPgliteDb();
+  t.after(() => db.close());
+  const store = createStore(db);
+  await store.init();
+  const queries = [];
+  const original = store.db.query.bind(store.db);
+  let deadlineAt = Infinity;
+  store.db.query = async (text, params) => {
+    queries.push({ at: Date.now(), text: String(text) });
+    return original(text, params);
+  };
+  let started;
+  const began = new Promise(resolve => { started = resolve; });
+  const jobber = {
+    async readCancellationJob(_id, { signal } = {}) {
+      started();
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 5_000);
+        const abort = () => { clearTimeout(timer); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); };
+        const active = signal || deadline.signal;
+        if (active.aborted) abort();
+        else active.addEventListener('abort', abort, { once: true });
+      });
+      return { accountId: 'A', job: { id: 'JOB-1', visitGenerationInProgress: false, visitReschedulingInProgress: false, visits: { nodes: [], pageInfo: { hasNextPage: false } } } };
+    },
+    async accountIdentity() { return { id: 'A', name: 'N' }; },
+  };
+  const sync = createCancellationSync({ store, jobber, env: {}, clock: () => Date.now() });
+  await sync.enqueue({ appId: 'app', accountId: 'A', topic: 'VISIT_UPDATE', itemId: 'VISIT-1', occurredAt: '2026-12-01T00:00:00Z' });
+  await store.db.query(`insert into bob.appointments(id,tech,status,start_ms,end_ms,jobber_job_id,jobber_visit_id,created,data)
+    values($1,'tech-ryan','confirmed',$2,$3,$4,$5,$6,$7::jsonb)`,
+    ['appt-1', Date.now() + 86_400_000, Date.now() + 90_000_000, 'JOB-1', 'VISIT-1', Date.now(), JSON.stringify({
+      id: 'appt-1', source: 'ai_bot', status: 'confirmed', revision: 0, scheduledAt: new Date(Date.now() + 86_400_000).toISOString(),
+      jobber: { accountId: 'A', jobId: 'JOB-1', visitId: 'VISIT-1' },
+    })]);
+  const deadline = createMaintenanceDeadline({ budgetMs: 80 });
+  deadlineAt = deadline.expiresAt;
+  jobber.readCancellationJob = async (_id, { signal } = {}) => {
+    started();
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 5_000);
+      const abort = () => { clearTimeout(timer); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); };
+      const active = signal || deadline.signal;
+      if (active.aborted) abort();
+      else active.addEventListener('abort', abort, { once: true });
+    });
+    return { accountId: 'A', job: { id: 'JOB-1', visitGenerationInProgress: false, visitReschedulingInProgress: false, visits: { nodes: [], pageInfo: { hasNextPage: false } } } };
+  };
+  const running = withMaintenanceDeadline(deadline, () => sync.maintain({ deadline: deadline.expiresAt, signal: deadline.signal }));
+  await began;
+  const result = await running;
+  deadline.dispose();
+  assert.equal(result.partial, true);
+  const late = queries.filter(row => row.at >= deadlineAt);
+  for (const row of late) {
+    assert.match(row.text, /insert into bob\.kv|update bob\.kv|delete from bob\.kv|select value from bob\.kv where key=\$1/i, row.text);
+  }
+  assert.equal(late.some(row => /bob\.appointments|auth_users|cancellationEmailStatus/i.test(row.text)), false, JSON.stringify(late.map(row => row.text)));
+});
+
 test('dedicated maintenance handlers refuse missing cron secrets before loading runtime', async () => {
   for (const file of ['../api/maintenance/billing-report.mjs', '../api/maintenance/jobber-maintain.mjs', '../api/maintenance/jobber-subscriptions.mjs']) {
     const { createMaintenanceHandler } = await import(file);
