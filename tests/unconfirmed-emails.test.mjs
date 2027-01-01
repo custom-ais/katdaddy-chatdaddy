@@ -266,6 +266,8 @@ test('cross-tenant claims are hidden and cannot be resent or handled', async (t)
   assert.deepEqual(listed.data.items, []);
   const resent = await h.call('/api/admin/unconfirmed-emails/resend', { method: 'POST', cookie: h.master, body: { id: key } });
   assert.equal(resent.status, 404);
+  assert.equal(resent.data.error, 'Unconfirmed email not found.');
+  assert.doesNotMatch(JSON.stringify(resent.data), /claim/i);
   const handled = await h.call('/api/admin/unconfirmed-emails/handle', { method: 'POST', cookie: h.master, body: { id: key } });
   assert.equal(handled.status, 404);
   assert.equal(h.sendgrid.messages.length, 0);

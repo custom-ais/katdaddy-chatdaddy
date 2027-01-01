@@ -15,6 +15,10 @@ type Item = {
   status: string;
 };
 
+type RowAlert = { text: string; attempt: number };
+type PendingAction = { id: string; action: 'resend' | 'handle' };
+type FocusTarget = string | 'heading' | { triggerId: string; action: 'resend' | 'handle' };
+
 const typeLabels: Record<string, string> = {
   booking_cancelled: 'Cancellation',
   booking_rescheduled: 'Reschedule',
@@ -31,54 +35,91 @@ const jobLabel = (item: Item) => {
   const match = item.jobReference.match(/Job\s+\S+/i);
   return match ? match[0] : item.jobReference;
 };
+const trimError = (value: string) => value.replace(/[.!?]+$/g, '').trim();
+const desktopLayout = () => typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches;
 
 export function UnconfirmedEmailsPage() {
   const [items, setItems] = useState<Item[] | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [rowAlerts, setRowAlerts] = useState<Record<string, string>>({});
+  const [rowAlerts, setRowAlerts] = useState<Record<string, RowAlert>>({});
   const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<PendingAction | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const firstActionRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const pendingFocus = useRef<string | 'heading' | null>(null);
+  const cardActionRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const tableActionRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const pendingFocus = useRef<FocusTarget | null>(null);
+  const alertAttempts = useRef<Record<string, number>>({});
 
   const load = async () => {
     setError('');
     try {
       const result = await api<{ items: Item[] }>('/api/admin/unconfirmed-emails');
       setItems(result.items || []);
+      return true;
     } catch (reason) {
       setError((reason as Error).message || 'Unconfirmed emails could not be loaded.');
+      return false;
     }
   };
 
   useEffect(() => { void load(); }, []);
 
+  const visibleActions = () => (desktopLayout() ? tableActionRefs.current : cardActionRefs.current);
+
+  const focusVisible = (target: FocusTarget, list: Item[] | null) => {
+    if (target === 'heading' || (typeof target === 'string' && !(list || []).some((item) => item.id === target))) {
+      headingRef.current?.focus();
+      return;
+    }
+    if (typeof target === 'string') {
+      visibleActions()[`${target}:resend`]?.focus();
+      return;
+    }
+    visibleActions()[`${target.triggerId}:${target.action}`]?.focus();
+  };
+
   useEffect(() => {
     if (!pendingFocus.current || items == null) return;
-    const target = pendingFocus.current;
-    pendingFocus.current = null;
-    if (target === 'heading' || !items.some((item) => item.id === target)) headingRef.current?.focus();
-    else firstActionRefs.current[target]?.focus();
+    focusVisible(pendingFocus.current, items);
   }, [items]);
 
-  const nextFocusTarget = (id: string) => {
-    const list = items || [];
+  const nextFocusTarget = (id: string, list = items || []) => {
     const index = list.findIndex((item) => item.id === id);
     return list[index + 1]?.id || 'heading';
   };
 
   const alreadyHandled = (reason: unknown) => reason instanceof ApiError && (reason.status === 409 || reason.code === 'ALREADY_HANDLED');
 
-  const finishHandled = async (item: Item) => {
-    pendingFocus.current = nextFocusTarget(item.id);
-    setNotice(`The ${typeLabel(item)} email for ${jobLabel(item)} was already handled. The list has been updated.`);
+  const clearRowAlert = (id: string) => {
     setRowAlerts((current) => {
+      if (!current[id]) return current;
       const next = { ...current };
-      delete next[item.id];
+      delete next[id];
       return next;
     });
-    await load();
+  };
+
+  const finishHandled = async (item: Item) => {
+    const remaining = (items || []).filter((row) => row.id !== item.id);
+    pendingFocus.current = nextFocusTarget(item.id);
+    setItems(remaining);
+    setNotice(`The ${typeLabel(item)} email for ${jobLabel(item)} was already handled.`);
+    clearRowAlert(item.id);
+    const refreshed = await load();
+    setNotice(refreshed
+      ? `The ${typeLabel(item)} email for ${jobLabel(item)} was already handled. The list has been updated.`
+      : `The ${typeLabel(item)} email for ${jobLabel(item)} was already handled. Couldn't refresh the list. Try Refresh.`);
+    if (!refreshed) focusVisible(pendingFocus.current || 'heading', remaining);
+  };
+
+  const beginAction = (item: Item, action: 'resend' | 'handle') => {
+    pendingFocus.current = null;
+    setBusy(true);
+    setPending({ id: item.id, action });
+    setError('');
+    setNotice('');
+    clearRowAlert(item.id);
   };
 
   const resend = async (item: Item) => {
@@ -91,24 +132,37 @@ export function UnconfirmedEmailsPage() {
       brand: 'admin',
     });
     if (!ok) return;
-    setBusy(true);
-    setError('');
+    beginAction(item, 'resend');
     try {
       const result = await api<{ resent?: boolean; error?: string }>('/api/admin/unconfirmed-emails/resend', { method: 'POST', body: { id: item.id } });
       if (result.resent === false) {
+        const attempt = (alertAttempts.current[item.id] || 0) + 1;
+        alertAttempts.current[item.id] = attempt;
+        const detail = trimError(result.error || 'the provider did not confirm the send');
         setRowAlerts((current) => ({
           ...current,
-          [item.id]: `Resend to ${item.recipient} was not confirmed: ${result.error || 'the provider did not confirm the send'}. Check the provider log before trying again.`,
+          [item.id]: {
+            attempt,
+            text: `Resend to ${item.recipient} was not confirmed: ${detail}. Check the provider log before trying again.`,
+          },
         }));
+        pendingFocus.current = { triggerId: item.id, action: 'resend' };
+        const refreshed = await load();
+        if (!refreshed) focusVisible({ triggerId: item.id, action: 'resend' }, items);
         return;
       }
       pendingFocus.current = nextFocusTarget(item.id);
+      setNotice(`Resent the ${typeLabel(item)} email for ${jobLabel(item)}.`);
       await load();
     } catch (reason) {
       if (alreadyHandled(reason)) await finishHandled(item);
-      else setError((reason as Error).message || 'The email could not be resent.');
+      else {
+        setError((reason as Error).message || 'The email could not be resent.');
+        focusVisible({ triggerId: item.id, action: 'resend' }, items);
+      }
     } finally {
       setBusy(false);
+      setPending(null);
     }
   };
 
@@ -121,46 +175,56 @@ export function UnconfirmedEmailsPage() {
       brand: 'admin',
     });
     if (!ok) return;
-    setBusy(true);
-    setError('');
+    beginAction(item, 'handle');
     try {
       await api('/api/admin/unconfirmed-emails/handle', { method: 'POST', body: { id: item.id } });
       pendingFocus.current = nextFocusTarget(item.id);
+      setNotice(`Marked the ${typeLabel(item)} email for ${jobLabel(item)} as handled.`);
       await load();
     } catch (reason) {
       if (alreadyHandled(reason)) await finishHandled(item);
-      else setError((reason as Error).message || 'The email could not be marked as handled.');
+      else {
+        setError((reason as Error).message || 'The email could not be marked as handled.');
+        focusVisible({ triggerId: item.id, action: 'handle' }, items);
+      }
     } finally {
       setBusy(false);
+      setPending(null);
     }
   };
 
-  const actions = (item: Item, stacked: boolean) => (
-    <div className={stacked ? 'flex flex-col gap-2' : 'flex flex-wrap gap-2'}>
-      <button
-        ref={(node) => { firstActionRefs.current[item.id] = node; }}
-        type="button"
-        className={`${primaryButton} ${stacked ? 'w-full' : ''}`}
-        disabled={busy}
-        aria-label={`Resend email for ${jobLabel(item)}`}
-        onClick={() => void resend(item)}
-      >
-        <MailWarning size={16} /> Resend
-      </button>
-      <button
-        type="button"
-        className={`${secondaryButton} ${stacked ? 'w-full' : ''}`}
-        disabled={busy}
-        aria-label={`Mark as handled for ${jobLabel(item)}`}
-        onClick={() => void handle(item)}
-      >
-        Mark as handled
-      </button>
-    </div>
-  );
+  const actions = (item: Item, stacked: boolean) => {
+    const refs = stacked ? cardActionRefs : tableActionRefs;
+    const resending = pending?.id === item.id && pending.action === 'resend';
+    const saving = pending?.id === item.id && pending.action === 'handle';
+    return (
+      <div className={stacked ? 'flex flex-col gap-2' : 'flex flex-wrap gap-2'}>
+        <button
+          ref={(node) => { refs.current[`${item.id}:resend`] = node; }}
+          type="button"
+          className={`${primaryButton} ${stacked ? 'w-full' : ''}`}
+          disabled={busy}
+          aria-label={`Resend email for ${jobLabel(item)}`}
+          onClick={() => void resend(item)}
+        >
+          <MailWarning size={16} /> {resending ? 'Resending…' : 'Resend'}
+        </button>
+        <button
+          ref={(node) => { refs.current[`${item.id}:handle`] = node; }}
+          type="button"
+          className={`${secondaryButton} ${stacked ? 'w-full' : ''}`}
+          disabled={busy}
+          aria-label={`Mark as handled for ${jobLabel(item)}`}
+          onClick={() => void handle(item)}
+        >
+          {saving ? 'Saving…' : 'Mark as handled'}
+        </button>
+      </div>
+    );
+  };
 
   const rowAlert = (item: Item) => rowAlerts[item.id]
-    ? <p role="alert" className="mt-2 text-sm font-semibold text-rose-700">{rowAlerts[item.id]}</p>
+    ? <p key={`${item.id}:${rowAlerts[item.id].attempt}`} role="alert" className="mt-2 text-sm font-semibold text-rose-700">{rowAlerts[item.id].text}</p>
     : null;
 
   return (
@@ -190,7 +254,7 @@ export function UnconfirmedEmailsPage() {
                   <div><dt className="text-xs font-bold uppercase tracking-wide text-slate-500">Email type</dt><dd>{typeLabel(item)}</dd></div>
                   <div><dt className="text-xs font-bold uppercase tracking-wide text-slate-500">Job / appointment</dt><dd>{item.jobReference}</dd></div>
                   <div><dt className="text-xs font-bold uppercase tracking-wide text-slate-500">Provider</dt><dd>{item.provider}</dd></div>
-                  <div><dt className="text-xs font-bold uppercase tracking-wide text-slate-500">Arizona time</dt><dd>{when(item.firstAttemptAt)}</dd></div>
+                  <div><dt className="text-xs font-bold uppercase tracking-wide text-slate-500">First attempt (Arizona time)</dt><dd>{when(item.firstAttemptAt)}</dd></div>
                   <div><dt className="text-xs font-bold uppercase tracking-wide text-slate-500">Last error</dt><dd className="text-slate-600">{item.lastError || '—'}</dd></div>
                 </dl>
                 {rowAlert(item)}
@@ -207,7 +271,7 @@ export function UnconfirmedEmailsPage() {
                   <th scope="col" className="px-4 py-3">Email type</th>
                   <th scope="col" className="px-4 py-3">Job / appointment</th>
                   <th scope="col" className="px-4 py-3">Provider</th>
-                  <th scope="col" className="px-4 py-3">Arizona time</th>
+                  <th scope="col" className="px-4 py-3">First attempt (Arizona time)</th>
                   <th scope="col" className="px-4 py-3">Last error</th>
                   <th scope="col" className="px-4 py-3">Actions</th>
                 </tr>

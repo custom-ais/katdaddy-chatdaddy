@@ -17,8 +17,8 @@ const BLOCKED_RECIPIENTS = new Set(['sethandcasey@outlook.com']);
 const KEY_PREFIX = 'email-notification:';
 
 const httpError = (status, message, extra) => Object.assign(new Error(message), { status, extra });
-const alreadyHandled = () => httpError(409, 'This email claim was already handled.', { code: 'ALREADY_HANDLED' });
-const missing = () => httpError(404, 'Unconfirmed email claim not found.');
+const alreadyHandled = () => httpError(409, 'This email was already handled.', { code: 'ALREADY_HANDLED' });
+const missing = () => httpError(404, 'Unconfirmed email not found.');
 
 export function maskRecipient(value) {
   const text = typeof value === 'string' ? value.trim() : '';

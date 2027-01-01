@@ -1796,7 +1796,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
           await rate(req, 'unconfirmed-email-resend', 10, 600_000);
           const body = await readBody(req);
           const id = String(body.id || '').trim();
-          if (!id) fail(400, 'Enter the email claim id.');
+          if (!id) fail(400, 'Enter the email id.');
           try {
             return send(200, await unconfirmedEmails.resend(id, req.adminPrincipal.id || req.adminPrincipal.role));
           } catch (error) {
@@ -1806,11 +1806,11 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         if (method === 'POST' && pathname === '/api/admin/unconfirmed-emails/handle') {
           const body = await readBody(req);
           const id = String(body.id || '').trim();
-          if (!id) fail(400, 'Enter the email claim id.');
+          if (!id) fail(400, 'Enter the email id.');
           try {
             return send(200, await unconfirmedEmails.handle(id, req.adminPrincipal.id || req.adminPrincipal.role));
           } catch (error) {
-            fail(error.status || 503, error.status ? error.message : 'The claim could not be marked as handled.', error.extra);
+            fail(error.status || 503, error.status ? error.message : 'The email could not be marked as handled.', error.extra);
           }
         }
         if (method === 'GET' && pathname === '/api/admin/api-costs') {

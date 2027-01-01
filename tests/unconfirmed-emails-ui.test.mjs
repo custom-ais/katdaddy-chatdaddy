@@ -23,7 +23,23 @@ function installDom() {
   assign('window', window);
   assign('document', window.document);
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  mockViewport(false);
   return dom;
+}
+
+function mockViewport(desktop) {
+  const matchMedia = (query) => ({
+    matches: desktop ? String(query).includes('min-width: 768px') : false,
+    media: query,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return false; },
+    onchange: null,
+  });
+  window.matchMedia = matchMedia;
+  globalThis.matchMedia = matchMedia;
 }
 
 const compile = (text) => ts.transpileModule(text, {
@@ -96,7 +112,7 @@ test('card layout below md labels every field and uses full-width actions', asyn
   assert.match(cards.textContent, /Email type/);
   assert.match(cards.textContent, /Job \/ appointment/);
   assert.match(cards.textContent, /Provider/);
-  assert.match(cards.textContent, /Arizona time/);
+  assert.match(cards.textContent, /First attempt \(Arizona time\)/);
   assert.match(cards.textContent, /Last error/);
   const cardButtons = [...cards.querySelectorAll('button')];
   assert.ok(cardButtons.length >= 2);
@@ -104,23 +120,53 @@ test('card layout below md labels every field and uses full-width actions', asyn
   const table = host.querySelector('.md\\:block table');
   assert.ok(table, 'desktop table remains at md and up');
   assert.equal([...table.querySelectorAll('th')].every((th) => th.getAttribute('scope') === 'col'), true);
-  assert.match(table.textContent, /Arizona time/);
+  assert.match(table.textContent, /First attempt \(Arizona time\)/);
 });
 
 test('unconfirmed resend shows a sanitized row alert', async () => {
   installDom();
+  let listed = [{ ...items[0], lastError: 'SendGrid timeout' }];
   const { host, act } = await loadPage({
     apiImpl: async (path) => {
-      if (path === '/api/admin/unconfirmed-emails') return { items: [items[0]] };
-      return { resent: false, error: 'provider timeout' };
+      if (path === '/api/admin/unconfirmed-emails') return { items: listed };
+      listed = [{ ...items[0], lastError: 'provider timeout.' }];
+      return { resent: false, error: 'provider timeout.' };
     },
   });
-  const button = host.querySelector('button[aria-label="Resend email for Job 4411"]');
+  const button = host.querySelector('.md\\:hidden button[aria-label="Resend email for Job 4411"]');
   await act(async () => { button.click(); });
-  await act(async () => { await Promise.resolve(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   const alert = host.querySelector('[role="alert"]');
   assert.ok(alert);
   assert.equal(alert.textContent, 'Resend to o***@e***.test was not confirmed: provider timeout. Check the provider log before trying again.');
+  assert.doesNotMatch(alert.textContent, /\.\./);
+  assert.match(host.textContent, /provider timeout/);
+  assert.equal(document.activeElement, host.querySelector('.md\\:hidden button[aria-label="Resend email for Job 4411"]'));
+});
+
+test('repeat provider failure remounts the row alert and reloads last error', async () => {
+  installDom();
+  let listed = [{ ...items[0], lastError: 'first failure' }];
+  let failures = 0;
+  const { host, act } = await loadPage({
+    apiImpl: async (path) => {
+      if (path === '/api/admin/unconfirmed-emails') return { items: listed };
+      failures += 1;
+      listed = [{ ...items[0], lastError: `failure ${failures}` }];
+      return { resent: false, error: `failure ${failures}.` };
+    },
+  });
+  const button = () => host.querySelector('.md\\:hidden button[aria-label="Resend email for Job 4411"]');
+  await act(async () => { button().click(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  const first = host.querySelector('[role="alert"]');
+  assert.equal(first.textContent, 'Resend to o***@e***.test was not confirmed: failure 1. Check the provider log before trying again.');
+  await act(async () => { button().click(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  const second = host.querySelector('[role="alert"]');
+  assert.notEqual(second, first);
+  assert.equal(second.textContent, 'Resend to o***@e***.test was not confirmed: failure 2. Check the provider log before trying again.');
+  assert.match(host.querySelector('.md\\:hidden').textContent, /failure 2/);
 });
 
 test('409 on resend removes the row and keeps the notice after reload', async () => {
@@ -170,7 +216,92 @@ test('pending disables every row action', async () => {
   const buttons = [...host.querySelectorAll('button[aria-label^="Resend email"], button[aria-label^="Mark as handled"]')];
   assert.ok(buttons.length >= 4);
   assert.ok(buttons.every((button) => button.disabled));
+  assert.match(host.textContent, /Resending…/);
   await act(async () => { release(); await pending; });
+});
+
+test('successful resend and handle show status messages', async () => {
+  installDom();
+  let listed = items.slice();
+  const { host, act } = await loadPage({
+    apiImpl: async (path, options = {}) => {
+      if (path === '/api/admin/unconfirmed-emails') return { items: listed };
+      listed = listed.filter((item) => item.id !== options.body?.id);
+      return path.endsWith('/resend') ? { resent: true } : { handled: true };
+    },
+  });
+  await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Resend email for Job 4411"]').click(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  assert.match(host.textContent, /Resent the Cancellation email for Job 4411\./);
+  await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Mark as handled for Job 4412"]').click(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  assert.match(host.textContent, /Marked the Completion email for Job 4412 as handled\./);
+});
+
+test('starting the next action clears the previous 409 notice', async () => {
+  installDom();
+  let listed = items.slice();
+  const { host, act, ApiError } = await loadPage({
+    apiImpl: async (path) => {
+      if (path === '/api/admin/unconfirmed-emails') return { items: listed };
+      if (listed[0]?.id === items[0].id) {
+        listed = [items[1]];
+        throw new ApiError(409, 'This email was already handled.', 'ALREADY_HANDLED');
+      }
+      return { resent: true };
+    },
+  });
+  await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Resend email for Job 4411"]').click(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  assert.match(host.textContent, /already handled/);
+  await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Resend email for Job 4412"]').click(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  assert.doesNotMatch(host.textContent, /already handled/);
+});
+
+test('409 reload failure keeps the handled notice and asks to refresh', async () => {
+  installDom();
+  let loads = 0;
+  const { host, act, ApiError } = await loadPage({
+    apiImpl: async (path) => {
+      if (path === '/api/admin/unconfirmed-emails') {
+        loads += 1;
+        if (loads === 1) return { items };
+        throw new Error('list unavailable');
+      }
+      throw new ApiError(409, 'This email was already handled.', 'ALREADY_HANDLED');
+    },
+  });
+  await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Resend email for Job 4411"]').click(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  assert.equal(host.querySelector('button[aria-label="Resend email for Job 4411"]'), null);
+  assert.match(host.textContent, /The Cancellation email for Job 4411 was already handled\. Couldn't refresh the list\. Try Refresh\./);
+  assert.doesNotMatch(host.textContent, /The list has been updated/);
+});
+
+test('at 390px focus after success or 409 goes to the visible card control', async () => {
+  installDom();
+  mockViewport(false);
+  let listed = items.slice();
+  const { host, act, ApiError } = await loadPage({
+    apiImpl: async (path, options = {}) => {
+      if (path === '/api/admin/unconfirmed-emails') return { items: listed };
+      if (options.body?.id === items[0].id) {
+        listed = [items[1]];
+        return { handled: true };
+      }
+      listed = [];
+      throw new ApiError(409, 'This email was already handled.', 'ALREADY_HANDLED');
+    },
+  });
+  await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Mark as handled for Job 4411"]').click(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  assert.notEqual(document.activeElement, document.body);
+  assert.equal(document.activeElement?.getAttribute('aria-label'), 'Resend email for Job 4412');
+  assert.ok(document.activeElement?.closest('.md\\:hidden'));
+  await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Mark as handled for Job 4412"]').click(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  assert.equal(document.activeElement?.textContent, 'Unconfirmed emails');
 });
 
 test('focus moves to the next row after an action, or to the heading when none remain', async () => {
