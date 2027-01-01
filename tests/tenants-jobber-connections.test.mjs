@@ -373,6 +373,125 @@ test("kv jobber:account can replace the sentinel without waiting for a live Jobb
   assert.equal((await findConnectionByJobberAccountId(db, "ACCOUNT-DVS")).tenant_id, 1);
 });
 
+async function cutoverConnectedAccountRace(t) {
+  const { db, store } = await withDb(t);
+  const expired = Math.floor(Date.now() / 1000) - 10;
+  const fresh = Math.floor(Date.now() / 1000) + 3600;
+  await db.query(
+    "insert into public.chatdaddy_jobber_tokens(id,access_token,refresh_token,expires_at) values(1,$1,'dvs-refresh',now()-interval '1 minute')",
+    [jwt(expired)],
+  );
+  await backfillJobberConnection(db, { env: envWithKey });
+  const [before] = await db.query("select jobber_account_id from bob.jobber_connections where tenant_id=1");
+  assert.equal(before.jobber_account_id, "legacy-tenant-1");
+  assert.equal(await store.kvGet("jobber:account"), null);
+
+  let refreshes = 0, releaseFirst;
+  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes("/oauth/token")) {
+      refreshes += 1;
+      if (refreshes === 1) await firstGate;
+      const refreshToken = new URLSearchParams(String(init.body)).get("refresh_token");
+      if (refreshes > 1 && refreshToken === "dvs-refresh") {
+        throw new Error("second refresh reused the spent DVS refresh token");
+      }
+      return new Response(JSON.stringify({ access_token: jwt(fresh), refresh_token: "dvs-refresh-2", expires_in: 3600 }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ data: { account: { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" } } }), { status: 200 });
+  };
+  const oldEnv = { JOBBER_CLIENT_ID: "a", JOBBER_CLIENT_SECRET: "b", JOBBER_REDIRECT_URI: "https://x/api/jobber/callback" };
+  const newTokens = tokenStoreFor(store, "chatdaddy_jobber_tokens", { env: envWithKey, tenantId: 1 });
+  const oldPath = createJobber({ store, env: oldEnv, fetchImpl });
+  const newPath = createJobber({ store, env: { ...oldEnv, ...envWithKey }, fetchImpl, tenantId: 1, tokens: newTokens });
+
+  const first = oldPath.connectedAccount();
+  await new Promise((r) => setTimeout(r, 40));
+  const second = newPath.connectedAccount();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(refreshes, 1, "the new path waits on the same DVS lock the old path holds");
+  releaseFirst();
+  const [oldAccount, newAccount] = await Promise.all([first, second]);
+  assert.equal(refreshes, 1);
+  assert.deepEqual(oldAccount, { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" });
+  assert.deepEqual(newAccount, { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" });
+  const [legacy] = await db.query("select refresh_token from public.chatdaddy_jobber_tokens where id=1");
+  assert.equal(legacy.refresh_token, "dvs-refresh-2");
+  const loaded = await newTokens.load();
+  assert.equal(loaded.refreshToken, "dvs-refresh-2");
+  assert.equal(loaded.accessToken, jwt(fresh));
+}
+
+test("QA cutover: concurrent connectedAccount calls refresh DVS once while the sentinel is in place", async (t) => {
+  await cutoverConnectedAccountRace(t);
+});
+
+test("QA cutover: bindAccount after a legacy refresh does not cause a second DVS refresh", async (t) => {
+  const { db, store } = await withDb(t);
+  const expired = Math.floor(Date.now() / 1000) - 10;
+  const fresh = Math.floor(Date.now() / 1000) + 3600;
+  await db.query(
+    "insert into public.chatdaddy_jobber_tokens(id,access_token,refresh_token,expires_at) values(1,$1,'dvs-refresh',now()-interval '1 minute')",
+    [jwt(expired)],
+  );
+  await backfillJobberConnection(db, { env: envWithKey });
+  const [before] = await db.query("select updated_at from bob.jobber_connections where tenant_id=1");
+  await db.query(
+    "update public.chatdaddy_jobber_tokens set access_token=$1, refresh_token='dvs-refresh-2', expires_at=now()+interval '1 hour', updated_at=now() where id=1",
+    [jwt(fresh)],
+  );
+  const tokens = tokenStoreFor(store, "chatdaddy_jobber_tokens", { env: envWithKey, tenantId: 1 });
+  await tokens.bindAccount({ id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" });
+  const [afterBind] = await db.query("select jobber_account_id, updated_at from bob.jobber_connections where tenant_id=1");
+  assert.equal(afterBind.jobber_account_id, "ACCOUNT-DVS");
+  assert.equal(new Date(afterBind.updated_at).getTime(), new Date(before.updated_at).getTime(), "account bind must not move token savedAt");
+  let refreshes = 0;
+  const jobber = createJobber({
+    store,
+    env: { ...envWithKey, JOBBER_CLIENT_ID: "a", JOBBER_CLIENT_SECRET: "b", JOBBER_REDIRECT_URI: "https://x/api/jobber/callback" },
+    tokens,
+    fetchImpl: async (url) => {
+      if (String(url).includes("/oauth/token")) {
+        refreshes += 1;
+        throw new Error("bindAccount must not hide the rotated legacy token");
+      }
+      return new Response(JSON.stringify({ data: { account: { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" } } }), { status: 200 });
+    },
+  });
+  assert.deepEqual(await jobber.connectedAccount(), { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" });
+  assert.equal(refreshes, 0);
+  const loaded = await tokens.load();
+  assert.equal(loaded.refreshToken, "dvs-refresh-2");
+  assert.equal(loaded.accessToken, jwt(fresh));
+});
+
+test("tenant-1 encrypted tokens load when the legacy id=1 row is absent", async (t) => {
+  const { db, store } = await withDb(t);
+  const fresh = Math.floor(Date.now() / 1000) + 3600;
+  const tokens = tokenStoreFor(store, "chatdaddy_jobber_tokens", { env: envWithKey, tenantId: 1 });
+  await tokens.save({ accessToken: jwt(fresh), refreshToken: "tenant-refresh", expiresAt: Date.now() + 3600_000, jobberAccountId: "ACCOUNT-DVS" });
+  await db.query("delete from public.chatdaddy_jobber_tokens where id=1");
+  const loaded = await tokens.load();
+  assert.equal(loaded.refreshToken, "tenant-refresh");
+  assert.equal(loaded.accessToken, jwt(fresh));
+  let refreshes = 0;
+  const jobber = createJobber({
+    store,
+    env: { ...envWithKey, JOBBER_CLIENT_ID: "a", JOBBER_CLIENT_SECRET: "b", JOBBER_REDIRECT_URI: "https://x/api/jobber/callback" },
+    tokens,
+    fetchImpl: async (url) => {
+      if (String(url).includes("/oauth/token")) {
+        refreshes += 1;
+        throw new Error("unexpired tenant tokens must not refresh");
+      }
+      return new Response(JSON.stringify({ data: { account: { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" } } }), { status: 200 });
+    },
+  });
+  assert.equal(await jobber.connected(), true);
+  assert.deepEqual(await jobber.connectedAccount(), { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" });
+  assert.equal(refreshes, 0);
+});
+
 test("TENANT_SCHEMA_SQL can be applied twice on a database that already has the Wave 1 tables", async (t) => {
   const db = await createPgliteDb();
   t.after(() => db.close());

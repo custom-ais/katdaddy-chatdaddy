@@ -184,7 +184,7 @@ export async function replaceSentinelJobberAccount(db, { tenantId = DVS_TENANT_I
   if (row.jobber_account_id === account.id) {
     if (!row.account_name && account.name) {
       await db.query(
-        "update bob.jobber_connections set account_name=$2, updated_at=now() where tenant_id=$1 and jobber_account_id=$3",
+        "update bob.jobber_connections set account_name=$2 where tenant_id=$1 and jobber_account_id=$3",
         [tenantId, account.name, account.id],
       );
     }
@@ -195,7 +195,7 @@ export async function replaceSentinelJobberAccount(db, { tenantId = DVS_TENANT_I
   }
   await db.query(
     `update bob.jobber_connections
-     set jobber_account_id=$2, account_name=$3, updated_at=now()
+     set jobber_account_id=$2, account_name=$3
      where tenant_id=$1 and disconnected_at is null
        and (jobber_account_id is null or jobber_account_id=$4)`,
     [tenantId, account.id, account.name, sentinelJobberAccountId(tenantId)],

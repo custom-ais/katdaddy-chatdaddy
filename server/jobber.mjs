@@ -150,12 +150,16 @@ export function tokenStoreFor(store, table = "chatdaddy_jobber_tokens", { env = 
         // row is newer, adopt it so the new path uses the rotated refresh token.
         if (tenantId === DVS_TENANT_ID) {
           const legacy = await loadLegacy();
-          const legacyNewer = !current
-            || (legacy.savedAt || 0) > (current.savedAt || 0)
-            || ((legacy.savedAt || 0) === (current.savedAt || 0) && legacy.refreshToken !== current.refreshToken);
-          if (legacy?.refreshToken && legacyNewer) {
-            await saveConnection({ ...legacy, jobberAccountId: current?.jobberAccountId || jobberAccountId || null });
-            return { ...legacy, jobberAccountId: current?.jobberAccountId || jobberAccountId || null, tenantId };
+          // Freshness is a property of the token, not the row timestamp. A
+          // metadata bind can bump jobber_connections.updated_at without
+          // rotating tokens, which must not hide a newer legacy refresh.
+          if (legacy?.refreshToken) {
+            const adoptLegacy = !current
+              || (legacy.refreshToken !== current.refreshToken && (legacy.expiresAt || 0) > (current.expiresAt || 0));
+            if (adoptLegacy) {
+              await saveConnection({ ...legacy, jobberAccountId: current?.jobberAccountId || jobberAccountId || null });
+              return { ...legacy, jobberAccountId: current?.jobberAccountId || jobberAccountId || null, tenantId };
+            }
           }
         }
         if (current) return current;
@@ -205,7 +209,7 @@ export function tokenStoreFor(store, table = "chatdaddy_jobber_tokens", { env = 
       if (!account?.id || !(await connectionsReady())) return;
       await q(
         `update bob.jobber_connections
-         set jobber_account_id=$2, account_name=$3, updated_at=now()
+         set jobber_account_id=$2, account_name=$3
          where tenant_id=$1 and disconnected_at is null
            and (jobber_account_id is null or jobber_account_id=$2 or jobber_account_id like 'legacy-tenant-%')`,
         [tenantId, account.id, account.name || null],

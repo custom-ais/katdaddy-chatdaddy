@@ -7,8 +7,7 @@
 // Equivalent SQL (review before applying):
 //   update bob.jobber_connections c
 //   set jobber_account_id = kv.value->>'id',
-//       account_name = kv.value->>'name',
-//       updated_at = now()
+//       account_name = kv.value->>'name'
 //   from bob.kv kv
 //   where c.tenant_id = 1
 //     and kv.key = 'jobber:account'
