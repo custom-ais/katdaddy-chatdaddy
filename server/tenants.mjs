@@ -5,6 +5,7 @@ import { DEFAULT_CONFIG, INITIAL_FAQS, INITIAL_TECHNICIANS } from "../shared/dom
 import {
   DVS_BOOKING_REPORT_EMAIL, DVS_COUNTRY, DVS_EMBED_ORIGINS, DVS_REGION, DVS_TENANT_ID,
   DVS_TENANT_NAME, DVS_TENANT_SLUG, DVS_TIMEZONE, TENANT_SCOPED_TABLES,
+  isSentinelJobberAccountId, sentinelJobberAccountId,
 } from "./tenant-schema.mjs";
 import { encryptJobberToken, jobberTokenEncryptionKey } from "./jobber-token-crypto.mjs";
 
@@ -119,6 +120,7 @@ async function savedJobberAccount(db) {
 }
 
 export async function backfillJobberConnection(db, { env = process.env, table = "chatdaddy_jobber_tokens", tenantId = DVS_TENANT_ID } = {}) {
+  if (tenantId !== DVS_TENANT_ID) return { migrated: false, reason: "not_dvs" };
   if (!(await tenantSchemaReady(db))) return { migrated: false, reason: "schema" };
   const key = jobberTokenEncryptionKey(env);
   if (!key) {
@@ -132,11 +134,14 @@ export async function backfillJobberConnection(db, { env = process.env, table = 
     "select id, access_token, refresh_token, disconnected_at from bob.jobber_connections where tenant_id=$1",
     [tenantId],
   );
-  if (existing?.refresh_token && !existing.disconnected_at) return { migrated: false, reason: "already_present" };
+  if (existing?.refresh_token && !existing.disconnected_at) {
+    await replaceSentinelJobberAccount(db, { tenantId });
+    return { migrated: false, reason: "already_present" };
+  }
   const legacy = await legacyTokenRow(db, table);
   if (!legacy?.refresh_token) return { migrated: false, reason: "no_legacy_tokens" };
   const account = await savedJobberAccount(db);
-  const accountId = account?.id || `legacy-tenant-${tenantId}`;
+  const accountId = account?.id || sentinelJobberAccountId(tenantId);
   const access = encryptJobberToken(legacy.access_token, key);
   const refresh = encryptJobberToken(legacy.refresh_token, key);
   await db.query(
@@ -165,6 +170,49 @@ export async function ensureTenants(store, { env = process.env, table } = {}) {
   await backfillTenantIds(db);
   await backfillJobberConnection(db, { env, table: table || env.JOBBER_TOKEN_TABLE || "chatdaddy_jobber_tokens" });
   return true;
+}
+
+export async function replaceSentinelJobberAccount(db, { tenantId = DVS_TENANT_ID } = {}) {
+  if (!(await tenantSchemaReady(db))) return { updated: false, reason: "schema" };
+  const account = await savedJobberAccount(db);
+  if (!account?.id) return { updated: false, reason: "no_kv_account" };
+  const [row] = await db.query(
+    "select jobber_account_id, account_name from bob.jobber_connections where tenant_id=$1 and disconnected_at is null",
+    [tenantId],
+  );
+  if (!row) return { updated: false, reason: "no_connection" };
+  if (row.jobber_account_id === account.id) {
+    if (!row.account_name && account.name) {
+      await db.query(
+        "update bob.jobber_connections set account_name=$2, updated_at=now() where tenant_id=$1 and jobber_account_id=$3",
+        [tenantId, account.name, account.id],
+      );
+    }
+    return { updated: false, reason: "already_bound", accountId: account.id };
+  }
+  if (row.jobber_account_id && !isSentinelJobberAccountId(row.jobber_account_id)) {
+    return { updated: false, reason: "already_bound", accountId: row.jobber_account_id };
+  }
+  await db.query(
+    `update bob.jobber_connections
+     set jobber_account_id=$2, account_name=$3, updated_at=now()
+     where tenant_id=$1 and disconnected_at is null
+       and (jobber_account_id is null or jobber_account_id=$4)`,
+    [tenantId, account.id, account.name, sentinelJobberAccountId(tenantId)],
+  );
+  return { updated: true, reason: "bound", accountId: account.id };
+}
+
+export async function findConnectionByJobberAccountId(db, jobberAccountId) {
+  if (!jobberAccountId || isSentinelJobberAccountId(jobberAccountId)) return null;
+  if (!(await tenantSchemaReady(db))) return null;
+  const [row] = await db.query(
+    `select id, tenant_id, jobber_account_id, account_name, expires_at, connected_at, disconnected_at
+     from bob.jobber_connections
+     where jobber_account_id=$1`,
+    [jobberAccountId],
+  );
+  return row || null;
 }
 
 export async function loadTenant(db, tenantId = DVS_TENANT_ID) {

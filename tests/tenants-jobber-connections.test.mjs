@@ -4,12 +4,12 @@ import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { createPgliteDb } from "../server/db.mjs";
 import { createStore } from "../server/store.mjs";
-import { createJobber, tokenStoreFor } from "../server/jobber.mjs";
+import { createJobber, jobberRefreshLockKey, tokenStoreFor } from "../server/jobber.mjs";
 import { decryptJobberToken, encryptJobberToken, isEncryptedJobberToken, jobberTokenEncryptionKey } from "../server/jobber-token-crypto.mjs";
-import { backfillJobberConnection, backfillTenantIds, loadTenant, tenantSchemaReady } from "../server/tenants.mjs";
+import { backfillJobberConnection, backfillTenantIds, findConnectionByJobberAccountId, loadTenant, replaceSentinelJobberAccount, tenantSchemaReady } from "../server/tenants.mjs";
 import {
   DVS_BOOKING_REPORT_EMAIL, DVS_COUNTRY, DVS_EMBED_ORIGINS, DVS_REGION, DVS_TENANT_ID,
-  DVS_TENANT_NAME, DVS_TIMEZONE, TENANT_SCHEMA_SQL,
+  DVS_TENANT_NAME, DVS_TIMEZONE, TENANT_SCHEMA_SQL, jobberRefreshLockKey as lockKeyFromSchema,
 } from "../server/tenant-schema.mjs";
 import { DEFAULT_CONFIG } from "../shared/domain.mjs";
 import { harness } from "./helpers.mjs";
@@ -272,6 +272,105 @@ test("DVS booking flow stays unchanged after the tenant schema is present", asyn
   assert.equal(tenant.default_region, "AZ");
   const [row] = await h.db.query("select tenant_id from bob.appointments where id=$1", [appt.id]);
   assert.equal(Number(row.tenant_id), 1);
+});
+
+test("DVS refresh lock stays the legacy global key; other accounts lock per Jobber account", () => {
+  assert.equal(jobberRefreshLockKey({ tenantId: 1, jobberAccountId: "ACCOUNT-DVS" }), "jobber-refresh");
+  assert.equal(jobberRefreshLockKey({ tenantId: 1, legacy: true }), "jobber-refresh");
+  assert.equal(lockKeyFromSchema({ tenantId: 1, jobberAccountId: "legacy-tenant-1" }), "jobber-refresh");
+  assert.equal(jobberRefreshLockKey({ tenantId: 2, jobberAccountId: "ACCOUNT-OTHER" }), "jobber-refresh:ACCOUNT-OTHER");
+});
+
+test("an old-path DVS refresh and a new-path DVS refresh serialize on the legacy lock", async (t) => {
+  const { db, store } = await withDb(t);
+  const expired = Math.floor(Date.now() / 1000) - 10;
+  const fresh = Math.floor(Date.now() / 1000) + 3600;
+  await db.query(
+    "insert into public.chatdaddy_jobber_tokens(id,access_token,refresh_token,expires_at) values(1,$1,'dvs-refresh',now()-interval '1 minute')",
+    [jwt(expired)],
+  );
+  await store.kvSet("jobber:account", { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" });
+  await backfillJobberConnection(db, { env: envWithKey });
+
+  let refreshes = 0, releaseFirst;
+  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes("/oauth/token")) {
+      refreshes += 1;
+      if (refreshes === 1) await firstGate;
+      const refreshToken = new URLSearchParams(String(init.body)).get("refresh_token");
+      if (refreshToken !== "dvs-refresh" && refreshToken !== "dvs-refresh-2") {
+        throw new Error(`refresh used an unexpected token: ${refreshToken}`);
+      }
+      if (refreshes > 1 && refreshToken === "dvs-refresh") {
+        throw new Error("second refresh reused the spent DVS refresh token");
+      }
+      return new Response(JSON.stringify({ access_token: jwt(fresh), refresh_token: "dvs-refresh-2", expires_in: 3600 }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ data: { account: { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" } } }), { status: 200 });
+  };
+  const oldEnv = { JOBBER_CLIENT_ID: "a", JOBBER_CLIENT_SECRET: "b", JOBBER_REDIRECT_URI: "https://x/api/jobber/callback" };
+  const newEnv = { ...oldEnv, ...envWithKey };
+  const oldPath = createJobber({ store, env: oldEnv, fetchImpl });
+  const newPath = createJobber({ store, env: newEnv, fetchImpl, tenantId: 1 });
+
+  const first = oldPath.gql("query BobAccountIdentity { account { id name } }");
+  await new Promise((r) => setTimeout(r, 40));
+  const second = newPath.gql("query BobAccountIdentity { account { id name } }");
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(refreshes, 1, "the new path waits on the same DVS lock the old path holds");
+  releaseFirst();
+  await Promise.all([first, second]);
+  assert.equal(refreshes, 1);
+  const [legacy] = await db.query("select refresh_token from public.chatdaddy_jobber_tokens where id=1");
+  assert.equal(legacy.refresh_token, "dvs-refresh-2");
+  const loaded = await tokenStoreFor(store, "chatdaddy_jobber_tokens", { env: envWithKey }).load();
+  assert.equal(loaded.refreshToken, "dvs-refresh-2");
+});
+
+test("the first DVS token fetch replaces the sentinel account id so APP_DISCONNECT matches", async (t) => {
+  const { db, store } = await withDb(t);
+  const fresh = Math.floor(Date.now() / 1000) + 3600;
+  await db.query(
+    "insert into public.chatdaddy_jobber_tokens(id,access_token,refresh_token,expires_at) values(1,$1,'dvs-refresh',now()+interval '1 hour')",
+    [jwt(fresh)],
+  );
+  await backfillJobberConnection(db, { env: envWithKey });
+  const [before] = await db.query("select jobber_account_id from bob.jobber_connections where tenant_id=1");
+  assert.equal(before.jobber_account_id, "legacy-tenant-1");
+  assert.equal(await findConnectionByJobberAccountId(db, "ACCOUNT-DVS"), null);
+
+  const fetchImpl = async (url) => {
+    if (String(url).includes("/oauth/token")) throw new Error("token refresh should not run");
+    return new Response(JSON.stringify({ data: { account: { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" } } }), { status: 200 });
+  };
+  const jobber = createJobber({
+    store,
+    env: { ...envWithKey, JOBBER_CLIENT_ID: "a", JOBBER_CLIENT_SECRET: "b", JOBBER_REDIRECT_URI: "https://x/api/jobber/callback" },
+    fetchImpl,
+  });
+  assert.deepEqual(await jobber.connectedAccount(), { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" });
+  const [after] = await db.query("select jobber_account_id, account_name from bob.jobber_connections where tenant_id=1");
+  assert.equal(after.jobber_account_id, "ACCOUNT-DVS");
+  assert.equal(after.account_name, "Dryer Vent Squad West Valley");
+  assert.deepEqual(await jobber.connectedAccount(), { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" });
+  const matched = await findConnectionByJobberAccountId(db, "ACCOUNT-DVS");
+  assert.equal(matched.tenant_id, 1);
+  assert.equal(matched.jobber_account_id, "ACCOUNT-DVS");
+  const disconnect = { topic: "APP_DISCONNECT", accountId: "ACCOUNT-DVS" };
+  assert.equal((await findConnectionByJobberAccountId(db, disconnect.accountId)).tenant_id, 1);
+});
+
+test("kv jobber:account can replace the sentinel without waiting for a live Jobber call", async (t) => {
+  const { db, store } = await withDb(t);
+  await db.query("insert into public.chatdaddy_jobber_tokens(id,access_token,refresh_token,expires_at) values(1,'a','r',now()+interval '1 hour')");
+  await backfillJobberConnection(db, { env: envWithKey });
+  await store.kvSet("jobber:account", { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" });
+  const first = await replaceSentinelJobberAccount(db);
+  assert.equal(first.updated, true);
+  const second = await replaceSentinelJobberAccount(db);
+  assert.equal(second.reason, "already_bound");
+  assert.equal((await findConnectionByJobberAccountId(db, "ACCOUNT-DVS")).tenant_id, 1);
 });
 
 test("TENANT_SCHEMA_SQL can be applied twice on a database that already has the Wave 1 tables", async (t) => {

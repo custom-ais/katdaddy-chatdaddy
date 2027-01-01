@@ -3,6 +3,20 @@
 // (or a rollback after it) keeps working.
 
 export const DVS_TENANT_ID = 1;
+export const DVS_REFRESH_LOCK_KEY = "jobber-refresh";
+export const sentinelJobberAccountId = (tenantId = DVS_TENANT_ID) => `legacy-tenant-${tenantId}`;
+export const isSentinelJobberAccountId = (value) => typeof value === "string" && /^legacy-tenant-\d+$/.test(value);
+
+/** One lock-key function for every refresh path. Tenant 1 / legacy DVS keeps the
+ * historical global key so an old instance and a new instance cannot rotate the
+ * same DVS refresh token at the same time. Other accounts lock per Jobber account. */
+export function jobberRefreshLockKey({ tenantId = DVS_TENANT_ID, jobberAccountId = null, legacy = false } = {}) {
+  if (legacy || tenantId === DVS_TENANT_ID || tenantId == null) return DVS_REFRESH_LOCK_KEY;
+  if (typeof jobberAccountId === "string" && jobberAccountId && !isSentinelJobberAccountId(jobberAccountId)) {
+    return `${DVS_REFRESH_LOCK_KEY}:${jobberAccountId}`;
+  }
+  return `${DVS_REFRESH_LOCK_KEY}:tenant:${tenantId}`;
+}
 export const DVS_TENANT_SLUG = "dvs";
 export const DVS_TENANT_NAME = "Dryer Vent Squad West Valley";
 export const DVS_TIMEZONE = "America/Phoenix";

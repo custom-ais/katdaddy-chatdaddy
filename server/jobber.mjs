@@ -3,8 +3,10 @@ import { note, oncePerRequest, forgetPerRequest } from "./timing.mjs";
 import { ensureJobberCancellationSubscriptions } from "./jobber-subscriptions.mjs";
 import { abortableWait, currentMaintenanceDeadline, maintenanceRequestSignal, retryFitsDeadline } from "./maintenance.mjs";
 import { decryptJobberToken, encryptJobberToken, isEncryptedJobberToken, jobberTokenEncryptionKey } from "./jobber-token-crypto.mjs";
-import { DVS_TENANT_ID } from "./tenant-schema.mjs";
+import { DVS_TENANT_ID, isSentinelJobberAccountId, jobberRefreshLockKey } from "./tenant-schema.mjs";
 import { backfillJobberConnection, tenantSchemaReady } from "./tenants.mjs";
+
+export { jobberRefreshLockKey };
 // Jobber GraphQL integration for BOB the Booking Bot (Jobber app: "BOB the Booking Bot").
 //
 // - OAuth: tokens live in BOB's database. Refresh tokens ROTATE (each refresh returns a
@@ -66,10 +68,17 @@ export function tokenStoreFor(store, table = "chatdaddy_jobber_tokens", { env = 
     console.warn("[jobber] JOBBER_TOKEN_ENCRYPTION_KEY is unset; using the legacy id=1 Jobber token row. Encrypted per-account storage stays off.");
   };
 
+  const savedAtMs = (value) => {
+    if (value == null) return 0;
+    if (value instanceof Date) return value.getTime();
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
   const loadLegacy = async () => {
     if (!(await hasTable())) return kv.load();
     const [row] = await q(`select access_token, refresh_token, expires_at, updated_at from public.${table} where id=1`);
-    return row ? { accessToken: row.access_token, refreshToken: row.refresh_token, expiresAt: row.expires_at ? Date.parse(row.expires_at) : 0, savedAt: Date.parse(row.updated_at), jobberAccountId: jobberAccountId || null } : null;
+    return row ? { accessToken: row.access_token, refreshToken: row.refresh_token, expiresAt: row.expires_at ? savedAtMs(row.expires_at) : 0, savedAt: savedAtMs(row.updated_at), jobberAccountId: jobberAccountId || null } : null;
   };
   const saveLegacy = async (t) => {
     if (!(await hasTable())) return kv.save(t);
@@ -103,8 +112,8 @@ export function tokenStoreFor(store, table = "chatdaddy_jobber_tokens", { env = 
     return {
       accessToken: decryptJobberToken(row.access_token, key),
       refreshToken: decryptJobberToken(row.refresh_token, key),
-      expiresAt: row.expires_at ? Date.parse(row.expires_at) : 0,
-      savedAt: Date.parse(row.updated_at),
+      expiresAt: row.expires_at ? savedAtMs(row.expires_at) : 0,
+      savedAt: savedAtMs(row.updated_at),
       jobberAccountId: row.jobber_account_id || jobberAccountId || null,
       tenantId: row.tenant_id,
     };
@@ -135,21 +144,36 @@ export function tokenStoreFor(store, table = "chatdaddy_jobber_tokens", { env = 
   return {
     async load() {
       if (await connectionsReady()) {
-        await backfillJobberConnection(store.db, { env, table, tenantId });
+        if (tenantId === DVS_TENANT_ID) await backfillJobberConnection(store.db, { env, table, tenantId });
         const current = await loadConnection();
+        // During cutover an old instance still writes the legacy id=1 row. If that
+        // row is newer, adopt it so the new path uses the rotated refresh token.
+        if (tenantId === DVS_TENANT_ID) {
+          const legacy = await loadLegacy();
+          const legacyNewer = !current
+            || (legacy.savedAt || 0) > (current.savedAt || 0)
+            || ((legacy.savedAt || 0) === (current.savedAt || 0) && legacy.refreshToken !== current.refreshToken);
+          if (legacy?.refreshToken && legacyNewer) {
+            await saveConnection({ ...legacy, jobberAccountId: current?.jobberAccountId || jobberAccountId || null });
+            return { ...legacy, jobberAccountId: current?.jobberAccountId || jobberAccountId || null, tenantId };
+          }
+        }
         if (current) return current;
+        if (tenantId !== DVS_TENANT_ID) return null;
       } else {
         warnLegacy();
       }
+      if (tenantId !== DVS_TENANT_ID && jobberAccountId) return null;
       return loadLegacy();
     },
     async save(t) {
       if (await connectionsReady()) {
         await saveConnection(t);
-        if (tenantId === DVS_TENANT_ID && !jobberAccountId) await saveLegacy(t);
+        if (tenantId === DVS_TENANT_ID) await saveLegacy(t);
         return;
       }
       warnLegacy();
+      if (tenantId !== DVS_TENANT_ID && jobberAccountId) throw new Error("Encrypted Jobber connections are required for a non-DVS account.");
       return saveLegacy(t);
     },
     async clear() {
@@ -161,10 +185,11 @@ export function tokenStoreFor(store, table = "chatdaddy_jobber_tokens", { env = 
            where ${where.sql}`,
           where.params,
         );
-        if (tenantId === DVS_TENANT_ID && !jobberAccountId) await clearLegacy();
+        if (tenantId === DVS_TENANT_ID) await clearLegacy();
         return;
       }
       warnLegacy();
+      if (tenantId !== DVS_TENANT_ID && jobberAccountId) return;
       return clearLegacy();
     },
     async accountKey() {
@@ -181,9 +206,17 @@ export function tokenStoreFor(store, table = "chatdaddy_jobber_tokens", { env = 
       await q(
         `update bob.jobber_connections
          set jobber_account_id=$2, account_name=$3, updated_at=now()
-         where tenant_id=$1 and disconnected_at is null`,
+         where tenant_id=$1 and disconnected_at is null
+           and (jobber_account_id is null or jobber_account_id=$2 or jobber_account_id like 'legacy-tenant-%')`,
         [tenantId, account.id, account.name || null],
       );
+    },
+    lockKey(accountId = jobberAccountId) {
+      return jobberRefreshLockKey({
+        tenantId,
+        jobberAccountId: accountId,
+        legacy: tenantId === DVS_TENANT_ID,
+      });
     },
   };
 }
@@ -246,6 +279,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
     await store.kvSet("client-hub:connection-epoch", randomUUID());
     await tokenStore.save(tokens);
     forgetTokens();
+    await bindConnectedAccount();
     return tokens;
   }
 
@@ -272,13 +306,38 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
     return tokens;
   }
 
-  async function refreshLockKey(current) {
-    const account = current?.jobberAccountId || (await tokenStore.accountKey?.()) || jobberAccountId;
-    return account ? `jobber-refresh:${account}` : "jobber-refresh";
+  function refreshLockKey(current) {
+    const account = current?.jobberAccountId || jobberAccountId;
+    if (typeof tokenStore.lockKey === "function") return tokenStore.lockKey(account);
+    return jobberRefreshLockKey({ tenantId, jobberAccountId: account, legacy: tenantId === DVS_TENANT_ID });
+  }
+
+  let accountBound = false;
+  let bindingAccount = false;
+  async function bindConnectedAccount() {
+    if (accountBound || bindingAccount) return;
+    bindingAccount = true;
+    try {
+      const currentId = jobberAccountId || (await tokenStore.accountKey?.()) || null;
+      if (currentId && !isSentinelJobberAccountId(currentId)) {
+        accountBound = true;
+        return;
+      }
+      const account = await accountIdentity();
+      await tokenStore.bindAccount?.(account);
+      const connection = (await store.kvGet("client-hub:connection-epoch")) || null;
+      await store.kvSet("jobber:account", { id: account.id, name: account.name, connection, at: Date.now() });
+      forgetTokens();
+      accountBound = true;
+    } catch {
+      // The next successful token fetch or refresh retries the identity lookup.
+    } finally {
+      bindingAccount = false;
+    }
   }
 
   async function renewOnce(current) {
-    const lockKey = await refreshLockKey(current);
+    const lockKey = refreshLockKey(current);
     for (let attempt = 0; attempt < 10; attempt++) {
       if (await store.lock(lockKey, 20)) {
         try {
@@ -289,6 +348,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
           const tokens = await postToken({ grant_type: "refresh_token", refresh_token: latest.refreshToken });
           await tokenStore.save({ ...tokens, jobberAccountId: latest.jobberAccountId || current.jobberAccountId || jobberAccountId || null });
           forgetTokens();
+          await bindConnectedAccount();
           return tokens;
         } finally {
           await store.unlock(lockKey);
@@ -881,7 +941,10 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
     if (!(await connected())) return null;
     const connection = (await store.kvGet("client-hub:connection-epoch")) || null;
     const saved = await store.kvGet("jobber:account");
-    if (saved?.id && (saved.connection || null) === connection) return { id: saved.id, name: saved.name };
+    if (saved?.id && (saved.connection || null) === connection) {
+      try { await tokenStore.bindAccount?.(saved); } catch { /* connection row is optional until the tenant schema is applied */ }
+      return { id: saved.id, name: saved.name };
+    }
     const account = await accountIdentity();
     await store.kvSet("jobber:account", { id: account.id, name: account.name, connection, at: Date.now() });
     try { await tokenStore.bindAccount?.(account); } catch { /* connection row is optional until the tenant schema is applied */ }
