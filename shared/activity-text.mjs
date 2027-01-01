@@ -93,6 +93,8 @@ const REQUESTS = [
   ["POST", /^\/api\/admin\/jobber\/client-hub/, "team", "save the Jobber Client Hub link", "saved the Jobber Client Hub link"],
   ["POST", /^\/api\/admin\/booking-report\/test$/, "team", "send a test booking report", "sent a test booking report"],
   ["POST", /^\/api\/admin\/booking-report\/resend$/, "team", "resend a booking report", "resent a booking report"],
+  ["POST", /^\/api\/admin\/unconfirmed-emails\/resend$/, "team", "resend an unconfirmed email", "resent an unconfirmed email"],
+  ["POST", /^\/api\/admin\/unconfirmed-emails\/handle$/, "team", "mark an unconfirmed email as handled", "marked an unconfirmed email as handled"],
   ["GET", /^\/api\/admin\/billing\/reports(?:\/csv)?$/, "team", "view client reports", "viewed client reports"],
   ["POST", /^\/api\/admin\/billing\/reports$/, "team", "create a client report", "created a client report"],
   ["PATCH", /^\/api\/admin\/billing\/reports$/, "team", "change the client report schedule", "changed the client report schedule"],

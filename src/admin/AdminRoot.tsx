@@ -7,6 +7,7 @@ import { AppointmentManager } from './AppointmentManager';
 import { AnalyticsDashboard } from './AnalyticsDashboard';
 import { ApiCostsPage } from './ApiCostsPage';
 import { BillingPage } from './BillingPage';
+import { UnconfirmedEmailsPage } from './UnconfirmedEmailsPage';
 import { InboxPage } from './InboxPage';
 import { ActivityLogPage } from './ActivityLogPage';
 import { SettingsPage } from './SettingsPage';
@@ -143,6 +144,7 @@ function Dashboard({ onSignedOut, focusApproval }: { onSignedOut: () => void; fo
         {allowed && tab === 'analytics' && <AnalyticsDashboard onNavigateToAppointments={() => choose('appointments')} />}
         {allowed && tab === 'api-costs' && <ApiCostsPage />}
         {allowed && tab === 'billing' && <BillingPage />}
+        {allowed && tab === 'unconfirmed-emails' && <UnconfirmedEmailsPage />}
         {allowed && tab === 'activity' && <ActivityLogPage />}
         {allowed && tab === 'bot' && <BotPreview />}
         {allowed && tab === 'users' && <UsersPage />}

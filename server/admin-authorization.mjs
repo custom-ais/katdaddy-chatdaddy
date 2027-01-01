@@ -23,6 +23,8 @@ const routes = [
   ['GET', /^\/api\/admin\/revenue-pace$/, ['settings.schedule.view','finance.view']],
   ['GET', /^\/api\/admin\/api-costs$/, ['finance.view']],
   ['GET', /^\/api\/admin\/billing(?:\/(?:statement|csv))?$/, ['finance.view']],
+  ['GET', /^\/api\/admin\/unconfirmed-emails$/, []],
+  ['POST', /^\/api\/admin\/unconfirmed-emails\/(?:resend|handle)$/, []],
   ['GET', /^\/api\/admin\/billing\/reports(?:\/csv)?$/, ['finance.view']],
   ['POST', /^\/api\/admin\/billing\/reports$/, ['finance.view']],
   ['PATCH', /^\/api\/admin\/billing(?:\/reports)?$/, ['finance.view']],
@@ -61,6 +63,7 @@ export function requireAdminRoute(principal, method, path) {
   if (path === '/api/admin/booking-report/resend' && !isMaster(principal)) throw forbidden();
   if (path === '/api/admin/api-costs' && !isMaster(principal)) throw forbidden();
   if (/^\/api\/admin\/billing(?:\/|$)/.test(path) && !isMaster(principal)) throw forbidden();
+  if (/^\/api\/admin\/unconfirmed-emails(?:\/|$)/.test(path) && !isMaster(principal)) throw forbidden();
   const route = routes.find(([verb,pattern]) => verb === method && pattern.test(path));
   if (!route || !hasAll(principal,route[2])) throw forbidden();
   return true;
@@ -352,6 +355,7 @@ export function projectAdminResponse(principal,method,path,body) {
   if (path === '/api/admin/revenue-pace') return pick(body,['pace']);
   if (isMaster(principal) && path === '/api/admin/api-costs') return clone(body);
   if (isMaster(principal) && /^\/api\/admin\/billing(?:\/|$)/.test(path)) return clone(body);
+  if (isMaster(principal) && /^\/api\/admin\/unconfirmed-emails(?:\/|$)/.test(path)) return clone(body);
   if (hasPermission(principal,'integrations.manage') && /^\/api\/admin\/(?:integration-accounts|jobber\/)/.test(path)) return clone(body);
   if (path === '/api/admin/status') return pick(body,['authenticated','setupRequired','passwordFromEnv','namedUsersEnabled']);
   if (path === '/api/admin/logout') return pick(body,['signedOut']);

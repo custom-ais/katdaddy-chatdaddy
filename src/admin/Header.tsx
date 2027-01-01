@@ -1,9 +1,9 @@
 import React from 'react';
-import { Activity, BarChart3, Bot, Calendar, FileText, Inbox, LogOut, Plus, Receipt, RefreshCw, Settings, Users, Wind } from 'lucide-react';
+import { Activity, BarChart3, Bot, Calendar, FileText, Inbox, LogOut, MailWarning, Plus, Receipt, RefreshCw, Settings, Users, Wind } from 'lucide-react';
 import { useDashboard } from './DashboardContext';
 import { canViewTab } from '../../shared/admin-permissions.mjs';
 
-export type Tab = 'appointments' | 'inbox' | 'analytics' | 'billing' | 'api-costs' | 'activity' | 'bot' | 'settings' | 'users';
+export type Tab = 'appointments' | 'inbox' | 'analytics' | 'billing' | 'api-costs' | 'unconfirmed-emails' | 'activity' | 'bot' | 'settings' | 'users';
 
 export function Header({ tab, onTab, onNew, onSignOut }: { tab: Tab | null; onTab: (t: Tab) => void; onNew: () => void; onSignOut: () => void }) {
   const { data, loading, refresh, can } = useDashboard();
@@ -16,6 +16,7 @@ export function Header({ tab, onTab, onNew, onSignOut }: { tab: Tab | null; onTa
     ['analytics', 'Analytics', <BarChart3 size={16} />],
     ['billing', 'Billing', <FileText size={16} />],
     ['api-costs', 'API costs', <Receipt size={16} />],
+    ['unconfirmed-emails', 'Unconfirmed', <MailWarning size={16} />],
     ['activity', 'BOB activity', <Activity size={16} />],
     ['bot', 'Booking Bot', <Bot size={16} />],
     ['settings', 'Settings', <Settings size={16} />],
