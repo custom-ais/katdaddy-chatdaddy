@@ -23,6 +23,7 @@
     "leaflet": "1.9.4",
     "leaflet.gridlayer.googlemutant": "0.16.0",
     "lucide-react": "^0.546.0",
+    "nodemailer": "^11.4.1",
     "postgres": "^3.4.9",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

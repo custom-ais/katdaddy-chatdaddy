@@ -2,7 +2,7 @@ import { createConnectionHealth, observeMessaging } from "./connection-health.mj
 import { createOwnerConsent } from "./owner-consent.mjs";
 import { notifyOwnerError } from "./owner-error-notification.mjs";
 import { createIntegrationAccounts } from "./integration-accounts.mjs";
-import { createSendGrid } from "./sendgrid.mjs";
+import { createEmailProvider } from "./email-provider.mjs";
 import { createTwilio } from "./twilio.mjs";
 // Wires the real dependencies together. One instance per serverless container.
 
@@ -36,7 +36,7 @@ export async function bobRuntime(env = process.env) {
     const timedFetch = (kind, fetchImpl) => (input, init) => measure(kind, () => fetchImpl(input, init));
     const { jobber, geo, twilio: gatedTwilio, sendgrid: gatedSendgrid } = controlProviders({
       controls,
-      sendgrid: createSendGrid({ env, recordUsage, fetchImpl: timedFetch('email', controls.fetchFor('email')) }),
+      sendgrid: createEmailProvider({ env, recordUsage, fetchImpl: timedFetch('email', controls.fetchFor('email')) }),
       jobber: createJobber({ store, env, fetchImpl: timedFetch('jobber', controls.fetchFor('jobber')) }),
       geo: createGeo({ cache: store, recordUsage, googleKey: env.GOOGLE_MAPS_API_KEY || '', fetchImpl: timedFetch('google', controls.fetchFor('maps')) }),
       twilio: createTwilio({ env, recordUsage, fetchImpl: timedFetch('twilio', controls.fetchFor(input => String(input).startsWith('https://verify.twilio.com/') ? 'verification' : 'sms')) }),

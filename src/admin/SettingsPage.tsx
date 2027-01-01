@@ -146,7 +146,7 @@ function Connections({ config, onChange }: { config: any; onChange: (key: string
   const ai = i.assistant?.providers?.[aiProvider];
   const aiName = aiProvider === 'openai' ? 'OpenAI (ChatGPT models)' : 'Gemini';
   const statusFor = (name: string) => {
-    const key = ({ Jobber: 'jobber', 'Twilio Verify': 'verification', 'Twilio appointment texts': 'sms', 'SendGrid appointment emails': 'email', Maps: 'maps' } as Record<string, string>)[name];
+    const key = ({ Jobber: 'jobber', 'Twilio Verify': 'verification', 'Twilio appointment texts': 'sms', 'SendGrid appointment emails': 'email', 'Gmail appointment emails': 'email', Maps: 'maps' } as Record<string, string>)[name];
     const on = name === 'Smart chat' ? config.aiAssistant !== false : key ? enabled(key) : true;
     const savedOn = name === 'Smart chat' ? data.config?.aiAssistant !== false : key ? data.config?.integrations?.[key] !== false : true;
     const draft = on !== savedOn || (name === 'Smart chat' && aiProvider !== (data.config?.aiProvider === 'openai' ? 'openai' : 'gemini'));
@@ -164,6 +164,7 @@ function Connections({ config, onChange }: { config: any; onChange: (key: string
     'Twilio Verify': [['Twilio console', 'https://console.twilio.com/'], ['Server environment', 'https://vercel.com/dashboard']],
     'Twilio appointment texts': [['Twilio console', 'https://console.twilio.com/'], ['Server environment', 'https://vercel.com/dashboard']],
     'SendGrid appointment emails': [['SendGrid console', 'https://app.sendgrid.com/'], ['Server environment', 'https://vercel.com/dashboard']],
+    'Gmail appointment emails': [['Google app passwords', 'https://myaccount.google.com/apppasswords'], ['Server environment', 'https://vercel.com/dashboard']],
     'Smart chat': [['Server environment', 'https://vercel.com/dashboard']],
     Maps: [['Server environment', 'https://vercel.com/dashboard']],
     Database: [['Server environment', 'https://vercel.com/dashboard']],
@@ -176,8 +177,8 @@ function Connections({ config, onChange }: { config: any; onChange: (key: string
       <>{!enabled('verification') ? 'Off in these settings: required verification blocks online booking; it is never bypassed.' : i.verification?.configured ? 'Configuration present for booking codes by text or email. Delivery is not verified by this status.' : 'Unavailable: server-side Twilio Verify configuration is required. Online booking stays blocked.'}<p className="mt-1">Email verification verifies only email. Verify sends codes, not booking confirmations. Keys stay on the server.</p></>, switchFor('verification', 'verification')],
     ['Twilio appointment texts', false,
       <>{!enabled('sms') ? 'Off in these settings: appointment, owner-alert and company approval texts are suppressed.' : i.sms?.virtualPhone ? <b className="text-amber-800">Test mode: every text goes to the Twilio Virtual Phone (Twilio Console → Messaging → Virtual Phone), marked with who it was for. No real phone gets a text.</b> : i.sms?.configured ? 'Approved sender configuration present. Delivery is not verified by this status.' : 'Unavailable: configure an approved texting sender on the server before texts can be sent.'}<p className="mt-1">Customer texts require consent. Emergency same-day approval and optional owner booking alerts remain separate rules. Verification codes use the separate Verify switch.</p></>, switchFor('sms', 'appointment texts')],
-    ['SendGrid appointment emails', false,
-      <>{!enabled('email') ? 'Off in these settings: appointment confirmation emails are suppressed. Verification codes are unaffected.' : i.email?.configured ? 'Sender configuration present. Delivery is not verified by this status.' : 'Unavailable: configure SendGrid and a verified sender on the server before confirmation emails can be sent.'}<p className="mt-1">Uses separate built-in HTML and plain-text appointment messages, not the verification-code template. Independent of SMS. API keys stay server-side.</p></>, switchFor('email', 'appointment emails')],
+    [i.email?.provider === 'gmail' ? 'Gmail appointment emails' : 'SendGrid appointment emails', false,
+      <>{!enabled('email') ? 'Off in these settings: appointment confirmation emails are suppressed. Verification codes are unaffected.' : i.email?.configured ? `${i.email?.provider === 'gmail' ? 'Gmail' : 'SendGrid'} sender configuration present. Delivery is not verified by this status.` : i.email?.provider === 'gmail' ? 'Unavailable: configure Gmail SMTP and an app password on the server before confirmation emails can be sent.' : 'Unavailable: configure SendGrid and a verified sender on the server before confirmation emails can be sent.'}<p className="mt-1">Uses separate built-in HTML and plain-text appointment messages, not the verification-code template. Independent of SMS. API keys and app passwords stay server-side.</p></>, switchFor('email', 'appointment emails')],
     ['Smart chat', false,
       <><p>{config.aiAssistant === false ? 'Off: buttons and keyword rules handle the chat.' : ai?.configured ? `${aiName} configuration present${ai.model ? ` (${ai.model})` : ''}. Provider availability is not verified here.` : `${aiName} is unavailable until its API key is configured on the server. The rules-based booking flow remains available.`}</p>
         <Field label="Smart chat provider"><select className={inputClass} value={aiProvider} onChange={(event) => onChange('aiProvider', event.target.value)}><option value="gemini">Gemini</option><option value="openai">OpenAI (ChatGPT models)</option></select></Field>
@@ -783,11 +784,11 @@ function BookingReportTest() {
     setBusy(true); setError(''); setResult(null);
     try { setResult(await api('/api/admin/booking-report/test', { method: 'POST', body: {} })); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
-  const message = !result ? '' : result.status === 'accepted' ? `SendGrid accepted the test email to ${result.to}. Check that inbox, and its spam folder.`
+  const message = !result ? '' : result.status === 'accepted' ? `The email provider accepted the test email to ${result.to}. Check that inbox, and its spam folder.`
     : result.status === 'off' ? 'The booking report is turned off (BOOKING_REPORT_EMAIL is "off").'
-    : result.status === 'not_configured' ? 'SendGrid isn\'t fully set up, so no email was sent. Check the SendGrid settings in Vercel.'
-    : result.status === 'rejected' ? `SendGrid rejected the email to ${result.to}. Check the sender verification in SendGrid.`
-    : `SendGrid didn't confirm the email to ${result.to}. Check SendGrid's activity feed before trying again.`;
+    : result.status === 'not_configured' ? 'The email provider isn\'t fully set up, so no email was sent. Check the email settings in Vercel.'
+    : result.status === 'rejected' ? `The email provider rejected the email to ${result.to}. Check the sender settings.`
+    : `The email provider didn't confirm the email to ${result.to}. Check the provider before trying again.`;
   return (
     <Section icon={<Mail size={18} />} title="Booking report email" description="Every confirmed ChatDaddy booking emails the operator the customer, the job, and running counts, booked value and estimated commission. Only verified completions count toward billing. Send a test to check it arrives.">
       <div className="flex flex-wrap items-center gap-3">
@@ -1037,7 +1038,7 @@ export function SettingsPage({ active = true }: { active?: boolean }) {
             {can('integrations.manage') && <Toggle checked={c.aiAssistant !== false} onChange={(v) => update('aiAssistant', v)} label="Smart chat reads typed messages" detail="Choose Gemini or OpenAI in Connections. Off = buttons and keyword matching. Prices and booking never depend on AI." />}
             {can('integrations.manage') && <div className="flex flex-wrap gap-x-6">
               <Toggle checked={c.smsConfirmations} disabled={!can('integrations.manage')} onChange={(v) => update('smsConfirmations', v)} label="Text confirmations" detail="Only to customers who agree to appointment texts. Requires appointment texts enabled in Connections; verification codes remain separate." />
-              <Toggle checked={c.emailConfirmations} disabled={!can('integrations.manage')} onChange={(v) => update('emailConfirmations', v)} label="Email confirmations" detail={c.integrations?.email === false ? "Appointment emails are off in Connections. Verification codes are unaffected." : data.integrations?.email?.configured ? "SendGrid sender configuration is present; delivery is not yet verified. Uses an appointment message, not the code template." : "Unavailable until SendGrid and a verified confirmation-email sender are configured. Verify email sends verification codes only."} />
+              <Toggle checked={c.emailConfirmations} disabled={!can('integrations.manage')} onChange={(v) => update('emailConfirmations', v)} label="Email confirmations" detail={c.integrations?.email === false ? "Appointment emails are off in Connections. Verification codes are unaffected." : data.integrations?.email?.configured ? `${data.integrations.email.provider === "gmail" ? "Gmail" : "SendGrid"} sender configuration is present; delivery is not yet verified. Uses an appointment message, not the code template.` : "Unavailable until the selected email provider is configured. Verify email sends verification codes only."} />
             </div>}
           </div>
           {can('integrations.manage') && <ul className="space-y-2 bg-slate-50 rounded-2xl border border-slate-200 p-4 self-start">

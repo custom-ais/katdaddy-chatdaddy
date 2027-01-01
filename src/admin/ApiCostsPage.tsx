@@ -23,7 +23,7 @@ interface MonthlyReport {
 }
 
 const providers: Record<string, string> = {
-  openai: 'OpenAI', gemini: 'Gemini', google: 'Google Maps', twilio: 'Twilio', sendgrid: 'SendGrid',
+  openai: 'OpenAI', gemini: 'Gemini', google: 'Google Maps', twilio: 'Twilio', sendgrid: 'SendGrid', gmail: 'Gmail',
 };
 const operations: Record<string, string> = {
   interpret: 'Interpret a message', speak: 'Generate a reply', geocode: 'Address lookup',

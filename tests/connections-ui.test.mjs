@@ -87,7 +87,7 @@ test('Verify and SMS remain visible unconfigured; provider selection and API cos
   assert.match(source, /<option value="gemini">Gemini<\/option>/);
   assert.match(source, /<option value="openai">OpenAI \(ChatGPT models\)<\/option>/);
   assert.match(source, /a ChatGPT subscription does not include API usage/);
-  assert.match(source, /verified confirmation-email sender/);
+  assert.match(source, /Unavailable until the selected email provider is configured/);
 });
 test('rendered controls preserve other integration flags and decline disabling without changing drafts', async () => {
   const toggles = [], fields = [], changes = []; let providerCalls = 0;
@@ -129,7 +129,8 @@ test('rendered controls preserve other integration flags and decline disabling w
 });
 
 test('confirmation email status is independent of OTP and admin send actions support either channel', async () => {
-  assert.match(source, /SendGrid appointment emails', false/);
+  assert.match(source, /SendGrid appointment emails'/);
+  assert.match(source, /Gmail appointment emails/);
   assert.match(source, /not the verification-code template/);
   assert.match(source, /i\.email\?\.configured/);
   assert.match(source, /c\.integrations\?\.email === false/);

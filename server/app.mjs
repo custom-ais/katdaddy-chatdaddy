@@ -165,9 +165,11 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
   // After-hours emergency texts to the account admin stay off until the Twilio campaign and the SMS
   // terms page cover them; the admin's consent must also be on the current (v3) terms.
   const emergencyTextsOn = env.SMS_EMERGENCY_REQUESTS === 'true' || virtualPhone;
-  const useSendGrid = env.BOOKING_EMAIL_PROVIDER === 'sendgrid';
+  const emailProvider = String(env.BOOKING_EMAIL_PROVIDER || '').trim().toLowerCase();
+  const useEmailProvider = emailProvider === 'sendgrid' || emailProvider === 'gmail';
+  const emailProviderName = emailProvider === 'gmail' ? 'Gmail' : 'SendGrid';
   const enabled = (c, name) => c.integrations?.[name] !== false;
-  const emailReady = (c) => enabled(c, 'email') && useSendGrid && Boolean(sendgrid?.configured);
+  const emailReady = (c) => enabled(c, 'email') && useEmailProvider && Boolean(sendgrid?.configured);
   const smsReady = (c) => enabled(c, 'sms') && useTwilioSms && Boolean(twilio?.messagingConfigured);
   const sendSms = async (_contactId, phone, text, beforeSend, purpose = 'other') => {
     if (ownerAlertsOnly && purpose !== 'owner') throw new Error('sms_scope_owner_alerts_only');
@@ -177,8 +179,8 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
   };
   const deliverEmail = async (kind, id, to, message) => {
     const c = await store.config();
-    return deliverEmailOnce({ store, kind, id, to, message, clock,
-      enabled: enabled(c, 'email'), configured: useSendGrid && Boolean(sendgrid?.configured),
+    return deliverEmailOnce({ store, kind, id, to, message, clock, provider: emailProviderName,
+      enabled: enabled(c, 'email'), configured: useEmailProvider && Boolean(sendgrid?.configured),
       sendEmail: async ({ to: recipient, ...content }) => {
         const latest=await store.config();
         if (!emailReady(latest) || kind === 'appointment_confirmed' && latest.emailConfirmations !== true) throw new Error('Appointment email is disabled or not configured.');
@@ -255,9 +257,9 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
       const appointments = await reportBookings(store, await store.appointments());
       if (!appointments.some(a => a.id === current.id)) return { status: "skipped", reason: "excluded_tester" };
       if (!appointments.some(a => a.id === current.id && a.status === "confirmed")) return { status: "skipped", reason: "not_confirmed" };
-      if (!(useSendGrid && Boolean(sendgrid?.configured))) return { status: "skipped", reason: "sender_unconfigured" };
+      if (!(useEmailProvider && Boolean(sendgrid?.configured))) return { status: "skipped", reason: "sender_unconfigured" };
       const totals = bookingTotals(appointments, current, { commissionCents, cycleStartDay: await bookingCycleStartDay() });
-      return await deliverEmailOnce({ store, kind: "booking_report", id: current.id, to, clock,
+      return await deliverEmailOnce({ store, kind: "booking_report", id: current.id, to, clock, provider: emailProviderName,
         enabled: true, configured: true,
         message: bookingReportEmail(current, totals, config),
         sendEmail: async ({ to: recipient, ...content }) => {
@@ -404,7 +406,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
       jobber: { enabled: enabled(c, 'jobber'), appConfigured: jobber.appConfigured, connected: enabled(c, 'jobber') && await jobber.connected() },
       verification: { enabled: enabled(c, 'verification'), provider: useTwilioVerify ? 'twilio' : 'none', configured: useTwilioVerify && Boolean(twilio?.verifyConfigured), channels: useTwilioVerify ? ['sms', 'email'] : [] },
       sms: { enabled: enabled(c, 'sms'), provider: useTwilioSms ? 'twilio' : 'none', configured: useTwilioSms && Boolean(twilio?.messagingConfigured), virtualPhone: useTwilioSms && virtualPhone },
-      email: { enabled: enabled(c, 'email'), provider: useSendGrid ? 'sendgrid' : 'none', configured: useSendGrid && Boolean(sendgrid?.configured), deliveryVerified: false },
+      email: { enabled: enabled(c, 'email'), provider: useEmailProvider ? emailProvider : 'none', configured: useEmailProvider && Boolean(sendgrid?.configured), deliveryVerified: false },
       maps: { enabled: enabled(c, 'maps'), provider: geo.provider, health: await geo.health?.() || null, issue: historicalIssue(await geo.lastIssue?.()) },
       lastError: historicalIssue(await store.kvGet('diag:last-error').catch(() => null)),
       assistant: { enabled: c.aiAssistant !== false, provider: c.aiProvider || 'gemini', configured: Boolean(ai?.configured), model: ai?.model || '', providers: assistant?.providers || { gemini: { configured: Boolean(assistant?.configured), model: assistant?.model || '' }, openai: { configured: false, model: '' } } },
@@ -1669,7 +1671,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
           const to = c.email || c.approver?.email || "";
           if (to) {
             const text = `${request.message}\n\nCustomer: ${request.name}\nPhone: ${request.phone}\nEmail: ${request.email || "—"}\nZIP: ${request.zip || "—"}\nPreferred contact: ${request.preference}\n\nReview in the dashboard Inbox: ${publicOrigin || ""}/admin`;
-            await deliverEmailOnce({ store, kind: "commercial_request", id: request.id, to, clock, enabled: true, configured: useSendGrid && Boolean(sendgrid?.configured),
+            await deliverEmailOnce({ store, kind: "commercial_request", id: request.id, to, clock, provider: emailProviderName, enabled: true, configured: useEmailProvider && Boolean(sendgrid?.configured),
               message: { subject: `Commercial request: ${request.name}`, text },
               sendEmail: async ({ to: recipient, ...content }) => sendgrid.sendEmail(recipient, content) }).catch(() => {});
           }
@@ -1678,7 +1680,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
           const to = c.approver?.email || c.email || "";
           if (to) {
             const text = `${request.message}\n\nCustomer: ${request.name}\nPhone: ${request.phone}\nEmail: ${request.email || "—"}\nZIP: ${request.zip || "—"}\nPreferred contact: ${request.preference}\n\nReview: ${publicOrigin || ""}/admin?tab=inbox`;
-            await deliverEmailOnce({ store, kind: "after_hours_request", id: request.id, to, clock, enabled: true, configured: useSendGrid && Boolean(sendgrid?.configured),
+            await deliverEmailOnce({ store, kind: "after_hours_request", id: request.id, to, clock, provider: emailProviderName, enabled: true, configured: useEmailProvider && Boolean(sendgrid?.configured),
               message: { subject: `After-hours emergency request: ${request.name}${request.afterHours.package ? ` · ${request.afterHours.package}` : ""}`, text },
               sendEmail: async ({ to: recipient, ...content }) => sendgrid.sendEmail(recipient, content) }).catch(() => {});
           }
@@ -1837,7 +1839,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
           await rate(req, "booking-report-test", 5, 600_000);
           const to = bookingReportTo();
           if (!to) return send(200, { status: "off", to: "" });
-          if (!(useSendGrid && sendgrid?.configured)) return send(200, { status: "not_configured", to });
+          if (!(useEmailProvider && sendgrid?.configured)) return send(200, { status: "not_configured", to });
           const c = await store.config();
           const now = new Date(clock()).toISOString();
           const sample = {
@@ -1854,8 +1856,8 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
             await record(req, "booking_report.test", { status: r?.status === "accepted" ? "accepted" : "uncertain" });
             return send(200, { status: r?.status === "accepted" ? "accepted" : "uncertain", to });
           } catch (error) {
-            await record(req, "booking_report.test", { status: error?.code === "SENDGRID_REJECTED" ? "rejected" : "failed" }, "warning");
-            return send(200, { status: error?.code === "SENDGRID_REJECTED" ? "rejected" : "failed", to });
+            await record(req, "booking_report.test", { status: error?.code === "SENDGRID_REJECTED" || error?.code === "GMAIL_REJECTED" ? "rejected" : "failed" }, "warning");
+            return send(200, { status: error?.code === "SENDGRID_REJECTED" || error?.code === "GMAIL_REJECTED" ? "rejected" : "failed", to });
           }
         }
         if (method === "POST" && pathname === "/api/admin/booking-report/resend") {

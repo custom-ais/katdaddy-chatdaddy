@@ -24,12 +24,12 @@ const providerDetail = (source) => {
  * allow automatic resend. Missing capability does not consume an attempt.
  * Caller supplies a stable ID for the notification, including a saved report run.
  */
-export async function deliverEmailOnce({ store, kind, id, to, enabled, configured, sendEmail, message = {}, clock = Date.now }) {
+export async function deliverEmailOnce({ store, kind, id, to, enabled, configured, sendEmail, message = {}, clock = Date.now, provider = 'SendGrid' }) {
   if (!enabled || !configured || typeof sendEmail !== 'function') return { status: 'skipped', reason: 'disabled_or_not_configured' };
   const recipient = normalizeRecipient(to);
   if (!KINDS.has(kind) || typeof id !== 'string' || !id.trim() || id.length > 200 || !recipient) return { status: 'rejected', reason: 'invalid_notification' };
   const key = `email-notification:${kind}:${id}`;
-  const record = { status: 'attempting', kind, recordId: id, recipientHash: createHash('sha256').update(recipient).digest('hex'), provider: 'SendGrid', at: clock(), delivery: 'not_confirmed' };
+  const record = { status: 'attempting', kind, recordId: id, recipientHash: createHash('sha256').update(recipient).digest('hex'), provider, at: clock(), delivery: 'not_confirmed' };
   try {
     const rows = await store.db.query('insert into bob.kv(key,value,expires) values($1,$2::jsonb,null) on conflict (key) do nothing returning key', [key, JSON.stringify(record)]);
     if (!rows.length) {
@@ -47,11 +47,11 @@ export async function deliverEmailOnce({ store, kind, id, to, enabled, configure
         ? { ...record, status: 'accepted', messageId: response?.messageId || response?.id || null, ...providerDetail(response) }
         : { ...record, status: 'failed_or_uncertain', reason: 'invalid_provider_response', ...providerDetail(response) };
   } catch (error) {
-    result = { ...record, status: (error?.rejected === true || error?.code === 'SENDGRID_REJECTED' && error?.uncertain === false) ? 'rejected' : 'failed_or_uncertain', reason: (error?.rejected === true || error?.code === 'SENDGRID_REJECTED' && error?.uncertain === false) ? 'provider_rejected' : 'provider_request_failed', ...providerDetail(error) };
+    result = { ...record, status: (error?.rejected === true || (error?.code === 'SENDGRID_REJECTED' || error?.code === 'GMAIL_REJECTED') && error?.uncertain === false) ? 'rejected' : 'failed_or_uncertain', reason: (error?.rejected === true || (error?.code === 'SENDGRID_REJECTED' || error?.code === 'GMAIL_REJECTED') && error?.uncertain === false) ? 'provider_rejected' : 'provider_request_failed', ...providerDetail(error) };
   }
   // Never clear the permanent claim or roll back booking. Provider HTTP status and a
   // short error-body summary are stored so a rejected send can be diagnosed.
   try { await store.kvSet(key, result); } catch {}
-  try { await store.log(`email_notification.${result.status}`, { kind, recordId: id, provider: 'SendGrid', status: result.status, delivery: result.delivery, ...(result.providerStatus != null ? { providerStatus: result.providerStatus } : {}), ...(result.providerError ? { providerError: result.providerError } : {}) }, { level: result.status === 'accepted' ? 'info' : 'warning' }); } catch {}
+  try { await store.log(`email_notification.${result.status}`, { kind, recordId: id, provider, status: result.status, delivery: result.delivery, ...(result.providerStatus != null ? { providerStatus: result.providerStatus } : {}), ...(result.providerError ? { providerError: result.providerError } : {}) }, { level: result.status === 'accepted' ? 'info' : 'warning' }); } catch {}
   return result;
 }

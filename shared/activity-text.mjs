@@ -399,7 +399,7 @@ function describeKind(kind, d) {
     case "booking_report.resend":
       return d.resent
         ? describeSend("the booking report email", d.status, { email: true })
-        : { title: "Didn't resend the booking report email", detail: d.status === "accepted" ? "SendGrid already accepted this report." : "The previous attempt is still in progress.", tone: "info" };
+        : { title: "Didn't resend the booking report email", detail: d.status === "accepted" ? "The email provider already accepted this report." : "The previous attempt is still in progress.", tone: "info" };
     case "booking_number.assign_failed":
       return { title: "BOB couldn't assign a booking number", detail: `${d.appointmentId ? `Booking ${d.appointmentId} stayed confirmed. ` : ""}A later backfill can fill the number.`, tone: "attention" };
     case "widget.minimized":

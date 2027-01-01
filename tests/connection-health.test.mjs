@@ -9,7 +9,8 @@ test('passive unknown until a real observed operation; accepted never claims del
  h.advance(900001);assert.equal((await h.health.snapshot()).sms.status,'unknown');assert.equal((await h.health.snapshot()).sms.stale,true);
 });
 test('credential revision and tenant switches prevent stale green or pending-result rebinding',async()=>{
- const env={SENDGRID_API_KEY:'first-private'};const h=fixture(env);await h.health.observe('email','send_email',async()=>({status:'accepted'}))();env.SENDGRID_API_KEY='second-private';assert.equal((await h.health.snapshot()).email.status,'unknown');
+ const env={SENDGRID_API_KEY:'first-private',BOOKING_EMAIL_PROVIDER:'sendgrid'};const h=fixture(env);await h.health.observe('email','send_email',async()=>({status:'accepted'}))();env.SENDGRID_API_KEY='second-private';assert.equal((await h.health.snapshot()).email.status,'unknown');
+ env.BOOKING_EMAIL_PROVIDER='gmail';env.GMAIL_SMTP_APP_PASSWORD='first-app-pass-value';await h.health.observe('email','send_email',async()=>({status:'accepted'}))();env.GMAIL_SMTP_APP_PASSWORD='second-app-pass-value';assert.equal((await h.health.snapshot()).email.status,'unknown');
  h.config.integrations.email=false;assert.equal((await h.health.snapshot()).email.status,'off');h.config.integrations.email=true;
  await h.health.observe('email','send_email',async()=>{env.SENDGRID_API_KEY='third-private';return {};})();assert.equal((await h.health.snapshot()).email.status,'unknown');
  assert.equal(JSON.stringify(await h.health.snapshot()).includes('private'),false);
