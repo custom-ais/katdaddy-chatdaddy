@@ -307,6 +307,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
     if (!renewing) renewing = renewOnce(current).finally(() => { renewing = null; });
     const tokens = await renewing;
     forgetTokens(); // this request reads the new token next time
+    await bindConnectedAccount();
     return tokens;
   }
 
@@ -352,7 +353,6 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
           const tokens = await postToken({ grant_type: "refresh_token", refresh_token: latest.refreshToken });
           await tokenStore.save({ ...tokens, jobberAccountId: latest.jobberAccountId || current.jobberAccountId || jobberAccountId || null });
           forgetTokens();
-          await bindConnectedAccount();
           return tokens;
         } finally {
           await store.unlock(lockKey);

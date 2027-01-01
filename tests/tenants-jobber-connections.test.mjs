@@ -12,6 +12,7 @@ import {
   DVS_TENANT_NAME, DVS_TIMEZONE, TENANT_SCHEMA_SQL, jobberRefreshLockKey as lockKeyFromSchema,
 } from "../server/tenant-schema.mjs";
 import { DEFAULT_CONFIG } from "../shared/domain.mjs";
+import { createMaintenanceDeadline, withMaintenanceDeadline } from "../server/maintenance.mjs";
 import { harness } from "./helpers.mjs";
 
 const TEST_KEY = "a".repeat(64);
@@ -490,6 +491,97 @@ test("tenant-1 encrypted tokens load when the legacy id=1 row is absent", async 
   assert.equal(await jobber.connected(), true);
   assert.deepEqual(await jobber.connectedAccount(), { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" });
   assert.equal(refreshes, 0);
+});
+
+test("maintenance token refresh on the encrypted store is not aborted once sent and persists rotated tokens", async (t) => {
+  const { db, store } = await withDb(t);
+  const expired = Math.floor(Date.now() / 1000) - 10;
+  const tokens = tokenStoreFor(store, "chatdaddy_jobber_tokens", { env: envWithKey, tenantId: 1 });
+  await tokens.save({ accessToken: jwt(expired), refreshToken: "old-refresh", expiresAt: Date.now() - 1000, jobberAccountId: "ACCOUNT-DVS" });
+  let refreshAborted = false, refreshSignal = "unset", refreshStarted;
+  const began = new Promise((resolve) => { refreshStarted = resolve; });
+  const jobber = createJobber({
+    store,
+    env: { ...envWithKey, JOBBER_CLIENT_ID: "a", JOBBER_CLIENT_SECRET: "b", JOBBER_REDIRECT_URI: "https://x/api/jobber/callback" },
+    tokens,
+    fetchImpl: async (url, init) => {
+      if (String(url).includes("/oauth/token")) {
+        refreshSignal = init.signal;
+        refreshStarted();
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 800);
+          init.signal?.addEventListener("abort", () => {
+            refreshAborted = true;
+            clearTimeout(timer);
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          }, { once: true });
+        });
+        return new Response(JSON.stringify({ access_token: "new-access", refresh_token: "new-refresh", expires_in: 3600 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: { account: { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" } } }), { status: 200 });
+    },
+  });
+  const deadline = createMaintenanceDeadline({ budgetMs: 300 });
+  const running = withMaintenanceDeadline(deadline, () => jobber.accountIdentity());
+  await Promise.race([
+    began,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("maintenance refresh never started")), 2000)),
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(deadline.expired(), true);
+  await running.catch(() => {});
+  deadline.dispose();
+  assert.equal(refreshSignal, undefined, "maintenance token refresh must not attach an abort signal");
+  assert.equal(refreshAborted, false);
+  const loaded = await tokens.load();
+  assert.equal(loaded.accessToken, "new-access");
+  assert.equal(loaded.refreshToken, "new-refresh");
+  const [row] = await db.query("select access_token, refresh_token from bob.jobber_connections where tenant_id=1");
+  assert.equal(isEncryptedJobberToken(row.access_token), true);
+  assert.equal(isEncryptedJobberToken(row.refresh_token), true);
+  assert.equal(String(row.refresh_token).includes("new-refresh"), false);
+  const key = jobberTokenEncryptionKey(envWithKey);
+  assert.equal(decryptJobberToken(row.refresh_token, key), "new-refresh");
+});
+
+test("non-maintenance refresh and code exchange on the encrypted store time out at 20s", async (t) => {
+  const { store } = await withDb(t);
+  const expired = Math.floor(Date.now() / 1000) - 10;
+  const tokens = tokenStoreFor(store, "chatdaddy_jobber_tokens", { env: envWithKey, tenantId: 1 });
+  await tokens.save({ accessToken: jwt(expired), refreshToken: "old-refresh", expiresAt: Date.now() - 1000, jobberAccountId: "ACCOUNT-DVS" });
+  const timeouts = [];
+  const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+  AbortSignal.timeout = (ms) => {
+    timeouts.push(ms);
+    return originalTimeout(ms);
+  };
+  t.after(() => { AbortSignal.timeout = originalTimeout; });
+  const tokenSignals = [];
+  const jobber = createJobber({
+    store,
+    env: { ...envWithKey, JOBBER_CLIENT_ID: "a", JOBBER_CLIENT_SECRET: "b", JOBBER_REDIRECT_URI: "https://x/api/jobber/callback" },
+    tokens,
+    fetchImpl: async (url, init) => {
+      if (String(url).includes("/oauth/token")) {
+        tokenSignals.push(init.signal);
+        const body = String(init.body);
+        const refresh = body.includes("grant_type=refresh_token");
+        return new Response(JSON.stringify({
+          access_token: refresh ? "refreshed-access" : "exchanged-access",
+          refresh_token: refresh ? "refreshed-refresh" : "exchanged-refresh",
+          expires_in: 3600,
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: { account: { id: "ACCOUNT-DVS", name: "Dryer Vent Squad West Valley" } } }), { status: 200 });
+    },
+  });
+  await jobber.accountIdentity();
+  await jobber.exchangeCode("code-1");
+  assert.equal(tokenSignals.length, 2);
+  assert.equal(tokenSignals.every((signal) => signal instanceof AbortSignal), true);
+  assert.equal(timeouts.filter((ms) => ms === 20_000).length >= 2, true);
+  const loaded = await tokens.load();
+  assert.equal(loaded.refreshToken, "exchanged-refresh");
 });
 
 test("TENANT_SCHEMA_SQL can be applied twice on a database that already has the Wave 1 tables", async (t) => {
