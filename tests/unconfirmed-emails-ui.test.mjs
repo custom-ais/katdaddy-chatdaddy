@@ -182,7 +182,7 @@ test('409 on resend removes the row and keeps the notice after reload', async ()
   await act(async () => { host.querySelector('button[aria-label="Resend email for Job 4411"]').click(); });
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   assert.equal(host.querySelector('button[aria-label="Resend email for Job 4411"]'), null);
-  assert.match(host.textContent, /The Cancellation email for Job 4411 was already handled. The list has been updated./);
+  assert.match(host.textContent, /The cancellation email for Job 4411 was already handled. The list has been updated./);
 });
 
 test('409 on mark as handled removes the row and keeps the notice after reload', async () => {
@@ -198,7 +198,7 @@ test('409 on mark as handled removes the row and keeps the notice after reload',
   await act(async () => { host.querySelector('button[aria-label="Mark as handled for Job 4411"]').click(); });
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   assert.equal(host.querySelector('button[aria-label="Mark as handled for Job 4411"]'), null);
-  assert.match(host.textContent, /The Cancellation email for Job 4411 was already handled. The list has been updated./);
+  assert.match(host.textContent, /The cancellation email for Job 4411 was already handled. The list has been updated./);
 });
 
 test('pending disables every row action', async () => {
@@ -216,7 +216,13 @@ test('pending disables every row action', async () => {
   const buttons = [...host.querySelectorAll('button[aria-label^="Resend email"], button[aria-label^="Mark as handled"]')];
   assert.ok(buttons.length >= 4);
   assert.ok(buttons.every((button) => button.disabled));
+  assert.equal(host.querySelector('button[aria-label="Refresh unconfirmed emails"]').disabled, true);
   assert.match(host.textContent, /Resending…/);
+  const css = await readFile(new URL('../src/index.css', import.meta.url), 'utf8');
+  assert.match(css, /\.unconfirmed-emails button:disabled/);
+  assert.match(css, /\.unconfirmed-emails button\[aria-disabled="true"\]/);
+  assert.match(css, /cursor:\s*not-allowed/);
+  assert.match(css, /opacity:\s*0\.5/);
   await act(async () => { release(); await pending; });
 });
 
@@ -232,10 +238,10 @@ test('successful resend and handle show status messages', async () => {
   });
   await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Resend email for Job 4411"]').click(); });
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-  assert.match(host.textContent, /Resent the Cancellation email for Job 4411\./);
+  assert.match(host.textContent, /Resent the cancellation email for Job 4411\./);
   await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Mark as handled for Job 4412"]').click(); });
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-  assert.match(host.textContent, /Marked the Completion email for Job 4412 as handled\./);
+  assert.match(host.textContent, /Marked the completion email for Job 4412 as handled\./);
 });
 
 test('starting the next action clears the previous 409 notice', async () => {
@@ -275,7 +281,7 @@ test('409 reload failure keeps the handled notice and asks to refresh', async ()
   await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Resend email for Job 4411"]').click(); });
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   assert.equal(host.querySelector('button[aria-label="Resend email for Job 4411"]'), null);
-  assert.match(host.textContent, /The Cancellation email for Job 4411 was already handled\. Couldn't refresh the list\. Try Refresh\./);
+  assert.match(host.textContent, /The cancellation email for Job 4411 was already handled\. Couldn't refresh the list\. Try Refresh\./);
   assert.doesNotMatch(host.textContent, /The list has been updated/);
 });
 
@@ -337,6 +343,9 @@ test('confirm copy includes type, job, and the exact duplicate warning', async (
   assert.match(confirms[0].title, /Job 4411/);
   assert.equal(confirms[0].message, 'The original email may already have been delivered. Resending may send a duplicate to o***@e***.test.');
   assert.equal(confirms[0].danger, true);
+  await act(async () => { document.querySelector('button[aria-label="Mark as handled for Job 4411"]').click(); });
+  assert.equal(confirms.length, 2);
+  assert.equal(confirms[1].message, 'This dismisses the unconfirmed cancellation email for Job 4411 without sending it again.');
 });
 
 test('ConfirmDialog traps Tab, marks the background inert, and restores focus', async () => {

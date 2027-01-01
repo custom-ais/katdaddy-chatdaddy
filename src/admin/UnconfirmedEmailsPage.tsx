@@ -31,6 +31,7 @@ const when = (value: number | null) => value
   : '—';
 
 const typeLabel = (item: Item) => typeLabels[item.emailType] || item.emailType;
+const typeSentence = (item: Item) => typeLabel(item).toLowerCase();
 const jobLabel = (item: Item) => {
   const match = item.jobReference.match(/Job\s+\S+/i);
   return match ? match[0] : item.jobReference;
@@ -104,12 +105,12 @@ export function UnconfirmedEmailsPage() {
     const remaining = (items || []).filter((row) => row.id !== item.id);
     pendingFocus.current = nextFocusTarget(item.id);
     setItems(remaining);
-    setNotice(`The ${typeLabel(item)} email for ${jobLabel(item)} was already handled.`);
+    setNotice(`The ${typeSentence(item)} email for ${jobLabel(item)} was already handled.`);
     clearRowAlert(item.id);
     const refreshed = await load();
     setNotice(refreshed
-      ? `The ${typeLabel(item)} email for ${jobLabel(item)} was already handled. The list has been updated.`
-      : `The ${typeLabel(item)} email for ${jobLabel(item)} was already handled. Couldn't refresh the list. Try Refresh.`);
+      ? `The ${typeSentence(item)} email for ${jobLabel(item)} was already handled. The list has been updated.`
+      : `The ${typeSentence(item)} email for ${jobLabel(item)} was already handled. Couldn't refresh the list. Try Refresh.`);
     if (!refreshed) focusVisible(pendingFocus.current || 'heading', remaining);
   };
 
@@ -152,7 +153,7 @@ export function UnconfirmedEmailsPage() {
         return;
       }
       pendingFocus.current = nextFocusTarget(item.id);
-      setNotice(`Resent the ${typeLabel(item)} email for ${jobLabel(item)}.`);
+      setNotice(`Resent the ${typeSentence(item)} email for ${jobLabel(item)}.`);
       await load();
     } catch (reason) {
       if (alreadyHandled(reason)) await finishHandled(item);
@@ -169,7 +170,7 @@ export function UnconfirmedEmailsPage() {
   const handle = async (item: Item) => {
     const ok = await askConfirm({
       title: 'Mark as handled?',
-      message: `This dismisses the unconfirmed ${typeLabel(item)} email for ${jobLabel(item)} without sending it again.`,
+      message: `This dismisses the unconfirmed ${typeSentence(item)} email for ${jobLabel(item)} without sending it again.`,
       confirmLabel: 'Mark as handled',
       cancelLabel: 'Cancel',
       brand: 'admin',
@@ -179,7 +180,7 @@ export function UnconfirmedEmailsPage() {
     try {
       await api('/api/admin/unconfirmed-emails/handle', { method: 'POST', body: { id: item.id } });
       pendingFocus.current = nextFocusTarget(item.id);
-      setNotice(`Marked the ${typeLabel(item)} email for ${jobLabel(item)} as handled.`);
+      setNotice(`Marked the ${typeSentence(item)} email for ${jobLabel(item)} as handled.`);
       await load();
     } catch (reason) {
       if (alreadyHandled(reason)) await finishHandled(item);
@@ -228,7 +229,7 @@ export function UnconfirmedEmailsPage() {
     : null;
 
   return (
-    <section className="space-y-5">
+    <section className="unconfirmed-emails space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-black tracking-tight text-slate-900 sm:text-3xl">Unconfirmed emails</h1>
