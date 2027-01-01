@@ -22,13 +22,13 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
     const [master] = await store.db.query("select email from bob.auth_users where role='master' and status='active' limit 1");
     const c = await store.config();
     return { to: master?.email, enabled: Boolean(master?.email) && c.integrations?.email !== false,
-      configured: env.BOOKING_EMAIL_PROVIDER === 'sendgrid' && Boolean(sendgrid?.configured) };
+      configured: ['sendgrid', 'gmail'].includes(String(env.BOOKING_EMAIL_PROVIDER || '').trim().toLowerCase()) && Boolean(sendgrid?.configured) };
   }
 
   async function notifyOwner(a) {
     const delivery = await ownerEmailDelivery();
     const date = new Intl.DateTimeFormat('en-US', {timeZone:'America/Phoenix', dateStyle:'medium', timeStyle:'short'}).format(new Date(a.scheduledAt));
-    const result = await deliverEmailOnce({store, kind:'booking_cancelled', id:a.id, ...delivery, clock,
+    const result = await deliverEmailOnce({store, kind:'booking_cancelled', id:a.id, ...delivery, clock, provider: String(env.BOOKING_EMAIL_PROVIDER || '').trim().toLowerCase() === 'gmail' ? 'Gmail' : 'SendGrid',
       message:{subject:'ChatDaddy booking cancelled in Jobber',text:[
         `Jobber cancelled ChatDaddy booking ${a.id}.`, `Customer: ${a.customerName}`, `Service: ${a.package}`,
         `Original appointment: ${date} (Arizona time).`, 'You can see the cancellation and commission adjustment in the Billing tab.',

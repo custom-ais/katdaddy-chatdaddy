@@ -158,7 +158,7 @@ async function ownerEmailDelivery(store, sendgrid, env) {
   return {
     to: master?.email,
     enabled: Boolean(master?.email) && config.integrations?.email !== false,
-    configured: env.BOOKING_EMAIL_PROVIDER === "sendgrid" && Boolean(sendgrid?.configured),
+    configured: ["sendgrid", "gmail"].includes(String(env.BOOKING_EMAIL_PROVIDER || "").trim().toLowerCase()) && Boolean(sendgrid?.configured),
   };
 }
 
@@ -166,6 +166,7 @@ async function notify(store, sendgrid, env, clock, appointment, kind, id, messag
   const delivery = await ownerEmailDelivery(store, sendgrid, env);
   const result = await deliverEmailOnce({
     store, kind, id, ...delivery, clock, message,
+    provider: String(env.BOOKING_EMAIL_PROVIDER || "").trim().toLowerCase() === "gmail" ? "Gmail" : "SendGrid",
     sendEmail: ({ to, ...body }) => sendgrid.sendEmail(to, body),
   });
   if (result.reason === "claim_failed") throw new Error("Lifecycle email claim failed.");

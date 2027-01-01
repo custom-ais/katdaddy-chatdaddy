@@ -24,8 +24,8 @@ const EMAIL_WHY: Record<string, string> = {
   email_confirmations_off: 'email confirmations are off in Settings',
   not_confirmed: 'the visit is not confirmed yet',
   disabled_or_not_configured: 'appointment email is off or not set up',
-  provider_rejected: 'SendGrid rejected it',
-  provider_request_failed: "SendGrid didn't confirm it",
+  provider_rejected: 'the email provider rejected it',
+  provider_request_failed: "the email provider didn't confirm it",
 };
 
 export function canReviewJobberCancellation(a: Appointment | undefined) {
