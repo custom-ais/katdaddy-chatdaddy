@@ -26,6 +26,51 @@ import { createCancellationSync } from './cancellation-sync.mjs';
 
 let instance = null;
 
+const ASSISTANT_HOSTS = Object.freeze({
+  openai: "api.openai.com",
+  gemini: "generativelanguage.googleapis.com",
+});
+
+function assistantRequestUrl(input) {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  if (input && typeof input.url === "string") return input.url;
+  return "";
+}
+
+/** Exact HTTPS hosts only: OpenAI Chat Completions and Gemini generateContent. */
+export function assistantProviderForUrl(input) {
+  try {
+    const url = new URL(assistantRequestUrl(input));
+    if (url.protocol !== "https:") return null;
+    if (url.hostname === ASSISTANT_HOSTS.openai) return "openai";
+    if (url.hostname === ASSISTANT_HOSTS.gemini) return "gemini";
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function fallbackConfigured(env, provider) {
+  return provider === "openai" ? Boolean(env.OPENAI_API_KEY) : Boolean(env.GEMINI_API_KEY);
+}
+
+/**
+ * Runtime fetch guard for the language layer. Allows the tenant's selected
+ * provider host, plus the other provider's host only when that fallback key is set.
+ */
+export function createAssistantRuntimeFetch({ env = process.env, store, fetchImpl = globalThis.fetch } = {}) {
+  return async (input, init) => {
+    const config = await store.config();
+    const selected = config.aiProvider === "openai" ? "openai" : "gemini";
+    const fallback = selected === "openai" ? "gemini" : "openai";
+    const provider = assistantProviderForUrl(input);
+    const allowed = provider === selected || (provider === fallback && fallbackConfigured(env, fallback));
+    if (config.aiAssistant === false || !allowed) throw new Error("Smart chat is disabled or its selected provider changed.");
+    return fetchImpl(input, init);
+  };
+}
+
 export async function bobRuntime(env = process.env) {
   instance ??= (async () => {
     const db = timedDb(await createDb(env));
@@ -42,12 +87,7 @@ export async function bobRuntime(env = process.env) {
       twilio: createTwilio({ env, recordUsage, fetchImpl: timedFetch('twilio', controls.fetchFor(input => String(input).startsWith('https://verify.twilio.com/') ? 'verification' : 'sms')) }),
     });
     const scheduler = createScheduler({ store, jobber, geo });
-    const rawAssistant = createAssistant({ env, recordUsage, fetchImpl: async (input, init) => {
-      const config = await store.config();
-      const provider = String(input).startsWith('https://api.openai.com/') ? 'openai' : 'gemini';
-      if (config.aiAssistant === false || (config.aiProvider || 'gemini') !== provider) throw new Error('Smart chat is disabled or its selected provider changed.');
-      return fetch(input, init);
-    } });
+    const rawAssistant = createAssistant({ env, recordUsage, fetchImpl: createAssistantRuntimeFetch({ env, store }) });
     const ownerConsent = createOwnerConsent({ store });
     const connectionHealth = createConnectionHealth({ store, env, jobber, onError: ({ name, at, reason, failures, since }) => {
       if (!['jobber', 'verification', 'assistant', 'email'].includes(name)) return;
