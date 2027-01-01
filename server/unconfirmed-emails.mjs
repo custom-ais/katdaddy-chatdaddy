@@ -43,6 +43,10 @@ export function sanitizeEmailError(value) {
   text = text.replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[email]');
   text = text.replace(/\b(?:SG|sk|rk|pk)[._-][A-Za-z0-9._-]{8,}\b/g, '[redacted]');
   text = text.replace(/\b(?:api[_-]?key|token|secret|password|authorization)=([^&\s]+)/gi, '[redacted]');
+  text = text.replace(/(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}\b/g, (match) => {
+    const digits = match.replace(/\D/g, '');
+    return digits.length >= 10 ? `***-***-${digits.slice(-4)}` : match;
+  });
   return text.replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 

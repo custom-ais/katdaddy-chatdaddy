@@ -121,6 +121,14 @@ test('recipient masking and error sanitizing hide secrets and full addresses', (
   assert.doesNotMatch(cleaned, /https:\/\//);
 });
 
+test('error sanitizer masks phone numbers', () => {
+  for (const sample of ['+1 602-555-1234', '(602) 555-1234', '6025551234']) {
+    const cleaned = sanitizeEmailError(`provider failed for ${sample}`);
+    assert.match(cleaned, /\*\*\*-\*\*\*-1234/);
+    assert.doesNotMatch(cleaned, /602/);
+  }
+});
+
 test('failed_or_uncertain lifecycle and cancellation claims are listed with masked columns', async (t) => {
   const h = await setup(t);
   await seedAppointment(h, { id: 'DVS-FAIL-1' });
@@ -336,12 +344,13 @@ test('no cron or maintenance path calls resend', async (t) => {
   assert.equal((await h.store.kvGet(key)).status, 'failed_or_uncertain');
 });
 
-test('admin UI source includes a confirm warning that the original email may already have arrived', async () => {
+test('admin UI source includes the exact resend warning and never says claim', async () => {
   const page = await readFile(new URL('../src/admin/UnconfirmedEmailsPage.tsx', import.meta.url), 'utf8');
-  assert.match(page, /may already have arrived/i);
+  assert.match(page, /The original email may already have been delivered\. Resending may send a duplicate to/);
   assert.match(page, /askConfirm/);
   assert.match(page, /Mark as handled/);
   assert.match(page, /Resend/);
+  assert.doesNotMatch(page, /claim/i);
 });
 
 test('lifecycle email kinds stay in the unconfirmed set', () => {
