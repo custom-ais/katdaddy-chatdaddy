@@ -15,7 +15,7 @@ test('provider metadata defaults to Gemini and selecting a missing key never cal
   assert.equal(a.configured, true);
   assert.equal(a.forProvider(), a.forProvider('gemini'));
   assert.equal(a.providers.openai.configured, false);
-  assert.equal(a.providers.openai.model, 'gpt-4.1-mini');
+  assert.equal(a.providers.openai.model, 'gpt-6-luna');
   await assert.rejects(a.forProvider('openai').interpret(args()), { code: 'AI_PROVIDER_UNAVAILABLE' });
   assert.throws(() => a.forProvider('constructor'), { code: 'AI_PROVIDER_UNAVAILABLE' });
   assert.equal(calls, 0);
@@ -23,7 +23,7 @@ test('provider metadata defaults to Gemini and selecting a missing key never cal
 });
 test('OpenAI uses fixed endpoint, secret header, no redirects and strict equivalent schema', async () => {
   const calls = [];
-  const a = createAssistant({ env: { OPENAI_API_KEY: 'fake-openai', OPENAI_MODEL: 'gpt-4.1-mini' }, fetchImpl: async (url, init) => { calls.push({ url, init }); return completion(); } });
+  const a = createAssistant({ env: { OPENAI_API_KEY: 'fake-openai', OPENAI_MODEL: 'gpt-6-luna' }, fetchImpl: async (url, init) => { calls.push({ url, init }); return completion(); } });
   assert.equal(a.configured, false);
   const result = await a.forProvider('openai').interpret(args());
   assert.equal(result.command, 'START_CLEANING');
@@ -34,7 +34,11 @@ test('OpenAI uses fixed endpoint, secret header, no redirects and strict equival
   assert.ok(init.signal instanceof AbortSignal);
   const body = JSON.parse(init.body);
   assert.equal(body.store, false);
-  assert.equal(body.model, 'gpt-4.1-mini');
+  assert.equal(body.model, 'gpt-6-luna');
+  assert.equal(body.reasoning_effort, 'none');
+  assert.equal(body.temperature, undefined);
+  assert.equal(body.top_p, undefined);
+  assert.equal(body.logprobs, undefined);
   assert.equal(body.response_format.json_schema.strict, true);
   const schema = body.response_format.json_schema.schema;
   assert.equal(schema.additionalProperties, false);
@@ -132,6 +136,63 @@ test('successful requests with missing usage or unknown prices remain visible as
   assert.deepEqual(events.map((e) => e.estimatedUsd), [null, null, null, null]);
   assert.deepEqual(events.map((e) => e.units), [{}, { totalTokens: 25 }, { inputTokens: 8, outputTokens: 4 }, { inputTokens: 8, outputTokens: 4 }]);
   assert.equal(events[2].model, 'gpt-custom');
+});
+
+test('OpenAI gpt-6-luna usage uses Luna rates; historical gpt-4.1-mini snapshots keep old rates', async () => {
+  const luna = assistantUsage('openai', 'interpret', 'gpt-6-luna', {
+    model: 'gpt-6-luna',
+    usage: { prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 200 }, completion_tokens: 100, completion_tokens_details: { reasoning_tokens: 0 }, total_tokens: 1100 },
+  });
+  assert.equal(luna.estimatedUsd, 0.000132);
+  const historical = assistantUsage('openai', 'speak', 'gpt-4.1-mini', {
+    model: 'gpt-4.1-mini-2025-04-14',
+    usage: { prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 200 }, completion_tokens: 100, completion_tokens_details: { reasoning_tokens: 10 }, total_tokens: 1100 },
+  });
+  assert.equal(historical.estimatedUsd, 0.0005);
+});
+
+test('OpenAI interpret, retry, voice and Gemini fallback stay inside the 7s / 5s / 6s / 13s budget', async () => {
+  const openaiCalls = [];
+  const openai = createAssistant({
+    env: { OPENAI_API_KEY: 'fake-openai' },
+    fetchImpl: async (url, init) => {
+      openaiCalls.push({ url, body: JSON.parse(init.body), signal: init.signal });
+      return completion();
+    },
+  });
+  const started = Date.now();
+  const interpreted = await openai.forProvider('openai').interpret(args());
+  const spoken = await openai.forProvider('openai').speak({ ...args(), next: 'What is your ZIP code?' });
+  assert.equal(interpreted.command, 'START_CLEANING');
+  assert.equal(spoken, null);
+  assert.equal(openaiCalls.length, 2);
+  assert.equal(openaiCalls[0].body.model, 'gpt-6-luna');
+  assert.equal(openaiCalls[0].body.reasoning_effort, 'none');
+  assert.equal(openaiCalls[1].body.reasoning_effort, 'none');
+  assert.ok(openaiCalls.every((call) => call.signal instanceof AbortSignal));
+  assert.ok(Date.now() - started < 13000, 'OpenAI path finished inside the overall budget');
+
+  const fallbackCalls = [];
+  const fallback = createAssistant({
+    env: { GEMINI_API_KEY: 'fake-gemini', OPENAI_API_KEY: 'fake-openai' },
+    wait: async () => {},
+    fetchImpl: async (url, init) => {
+      fallbackCalls.push(String(url).includes('openai.com') ? 'openai' : 'gemini');
+      if (String(url).includes('openai.com')) {
+        const body = JSON.parse(init.body);
+        assert.equal(body.model, 'gpt-6-luna');
+        assert.equal(body.reasoning_effort, 'none');
+        return completion();
+      }
+      return new Response(JSON.stringify({ error: { message: 'overloaded' } }), { status: 503 });
+    },
+  });
+  const fallbackStarted = Date.now();
+  const recovered = await fallback.interpret(args());
+  assert.equal(recovered.command, 'START_CLEANING');
+  assert.deepEqual(fallbackCalls, ['gemini', 'gemini', 'openai']);
+  assert.deepEqual(recovered.recovered, { tried: [{ provider: 'gemini', reason: 'overloaded' }, { provider: 'gemini', reason: 'overloaded' }], answeredBy: 'openai' });
+  assert.ok(Date.now() - fallbackStarted < 13000, 'Gemini fallback finished inside the overall budget');
 });
 
 test('usage recording cannot interrupt a completed call, and local generators do not incur usage', async () => {

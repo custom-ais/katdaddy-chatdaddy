@@ -279,7 +279,7 @@ export function createAssistant({ env = process.env, fetchImpl = globalThis.fetc
   const key = env.GEMINI_API_KEY || "";
   const model = env.GEMINI_MODEL || "gemini-3.8-flash";
   const openaiKey = env.OPENAI_API_KEY || "";
-  const openaiModel = env.OPENAI_MODEL || "gpt-4.1-mini";
+  const openaiModel = env.OPENAI_MODEL || "gpt-6-luna";
 
   async function recordCompletion(provider, jsonSchema, requestedModel, data) {
     if (!recordUsage) return;
@@ -353,6 +353,8 @@ export function createAssistant({ env = process.env, fetchImpl = globalThis.fetc
       body: JSON.stringify({
         model: openaiModel,
         store: false,
+        // gpt-6-luna defaults to medium reasoning; none keeps Chat Completions latency and JSON schema behavior.
+        reasoning_effort: "none",
         messages: [{ role: "system", content: system }, { role: "user", content: prompt }],
         response_format: { type: "json_schema", json_schema: { name: voice ? "booking_reply" : "booking_interpretation", strict: true, schema: voice ? strictVoice : strictSchema } },
         max_completion_tokens: 1024,

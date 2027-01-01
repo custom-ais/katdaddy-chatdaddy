@@ -8,7 +8,7 @@ for (const rest of [false, true]) {
   test(`monthly API costs add concurrent counters and retain unknown amounts (${rest ? 'REST' : 'Postgres'})`, async t => {
     const h = await harness(t, { rest });
     h.advance(Date.parse('2026-10-01T06:59:59Z') - h.now());
-    const event = { provider: 'openai', operation: 'interpret', model: 'gpt-4.1-mini' };
+    const event = { provider: 'openai', operation: 'interpret', model: 'gpt-6-luna' };
     await Promise.all(Array.from({ length: 10 }, () => h.store.recordApiUsage({
       ...event, units: { inputTokens: 7 }, estimatedUsd: 0.0000028,
     })));
