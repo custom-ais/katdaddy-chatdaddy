@@ -30,7 +30,7 @@ export function createGmailSmtp({ env = process.env, recordUsage, createTranspor
 
   const transportFactory = createTransport || ((options) => nodemailer.createTransport(options));
 
-  async function sendEmail(to, { subject, html, text, reportCsv } = {}) {
+  async function sendEmail(to, { subject, html, text, reportCsv, signal } = {}) {
     if (!configured) throw failure('GMAIL_NOT_CONFIGURED', 'A Gmail SMTP sender is not configured.');
     const content = [];
     if (typeof text === 'string' && text.trim()) content.push(text);
@@ -59,7 +59,7 @@ export function createGmailSmtp({ env = process.env, recordUsage, createTranspor
 
     let info;
     try {
-      info = await transporter.sendMail({
+      const sending = transporter.sendMail({
         from: name ? { name, address: from } : from,
         to,
         subject,
@@ -67,6 +67,16 @@ export function createGmailSmtp({ env = process.env, recordUsage, createTranspor
         html: typeof html === 'string' ? html : undefined,
         attachments,
       });
+      info = signal
+        ? await Promise.race([
+          sending,
+          new Promise((_, reject) => {
+            const fail = () => reject(Object.assign(new Error('Maintenance deadline reached.'), { code: 'MAINTENANCE_DEADLINE' }));
+            if (signal.aborted) fail();
+            else signal.addEventListener('abort', fail, { once: true });
+          }),
+        ])
+        : await sending;
     } catch (cause) {
       const code = Number(cause?.responseCode);
       const summary = summarizeProviderBody(cause?.response || cause?.message || '', [pass, user]);

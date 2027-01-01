@@ -12,8 +12,8 @@ import { measure } from "./timing.mjs";
 
 /** The database with every query (and transaction query) timed per request. */
 export function timedDb(db) {
-  const query = (text, params) => measure("db", () => db.query(text, params));
-  const tx = db.tx ? (fn) => db.tx((inner) => fn({ ...inner, query: (text, params) => measure("db", () => inner.query(text, params)) })) : undefined;
+  const query = (text, params) => measure("db", () => queryWithMaintenanceTimeout(db, text, params));
+  const tx = db.tx ? (fn) => db.tx((inner) => fn({ ...inner, query: (text, params) => measure("db", () => queryWithMaintenanceTimeout(inner, text, params)) })) : undefined;
   return { ...db, query, ...(tx ? { tx } : {}) };
 }
 import { createJobber } from "./jobber.mjs";
@@ -23,6 +23,7 @@ import { createScheduler } from "./schedule.mjs";
 import { createBobHandler } from "./app.mjs";
 import { createAssistant } from "./assistant.mjs";
 import { createCancellationSync } from './cancellation-sync.mjs';
+import { queryWithMaintenanceTimeout } from './maintenance.mjs';
 
 let instance = null;
 

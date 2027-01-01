@@ -6,10 +6,15 @@
   "regions": ["pdx1"],
   "functions": {
     "api/bob.mjs": { "maxDuration": 60 },
-    "api/jobber-events.mjs": { "maxDuration": 60 }
+    "api/jobber-events.mjs": { "maxDuration": 60 },
+    "api/maintenance/billing-report.mjs": { "maxDuration": 60 },
+    "api/maintenance/jobber-maintain.mjs": { "maxDuration": 60 },
+    "api/maintenance/jobber-subscriptions.mjs": { "maxDuration": 60 }
   },
   "crons": [
-    { "path": "/api/maintenance/billing", "schedule": "5 7 * * *" },
+    { "path": "/api/maintenance/billing-report", "schedule": "5 7 * * *" },
+    { "path": "/api/maintenance/jobber-maintain", "schedule": "10 7 * * *" },
+    { "path": "/api/maintenance/jobber-subscriptions", "schedule": "15 7 * * *" },
     { "path": "/api/maintenance/reports", "schedule": "10 15 * * *" }
   ],
   "rewrites": [

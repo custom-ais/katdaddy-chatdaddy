@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { note, oncePerRequest, forgetPerRequest } from "./timing.mjs";
 import { ensureJobberCancellationSubscriptions } from "./jobber-subscriptions.mjs";
+import { abortableWait, currentMaintenanceDeadline, maintenanceRequestSignal, retryFitsDeadline } from "./maintenance.mjs";
 // Jobber GraphQL integration for BOB the Booking Bot (Jobber app: "BOB the Booking Bot").
 //
 // - OAuth: tokens live in BOB's database. Refresh tokens ROTATE (each refresh returns a
@@ -16,7 +17,7 @@ const TOKEN_URL = "https://api.getjobber.com/api/oauth/token";
 const TOKENS = "jobber:tokens";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Time BOB spends waiting on Jobber (rate limits, another instance's token refresh) shows in timing.
-const wait = (ms) => { note("jobber_wait", ms); return sleep(ms); };
+const wait = (ms) => { note("jobber_wait", ms); return currentMaintenanceDeadline() ? abortableWait(ms) : sleep(ms); };
 const USERS_CACHE_MS = 5 * 60_000;
 
 export class JobberNotConnected extends Error {
@@ -109,6 +110,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, ...body }),
+      signal: maintenanceRequestSignal(undefined, { attemptMs: 20_000 }),
     });
     const json = await response.json().catch(() => ({}));
     if (!response.ok || !json.access_token) {
@@ -166,6 +168,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
           await store.unlock("jobber-refresh");
         }
       }
+      currentMaintenanceDeadline()?.throwIfExpired();
       await wait(600);
       forgetPerRequest("jobber:tokens");
       const latest = await loadTokens();
@@ -192,7 +195,9 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
     };
     let token = await accessToken();
     for (let attempt = 1; attempt <= 4; attempt++) {
-      signal?.throwIfAborted();
+      const requestSignal = maintenanceRequestSignal(signal, { attemptMs: 20_000 });
+      requestSignal?.throwIfAborted();
+      currentMaintenanceDeadline()?.throwIfExpired();
       let response;
       try {
         response = await fetchImpl(GRAPHQL_URL, {
@@ -203,9 +208,12 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
             "X-JOBBER-GRAPHQL-VERSION": cfg.version,
           },
           body: JSON.stringify({ query, variables }),
-          signal: signal || AbortSignal.timeout(20_000),
+          signal: requestSignal,
         });
       } catch (error) {
+        if (currentMaintenanceDeadline() && (requestSignal?.aborted || currentMaintenanceDeadline()?.expired() || error?.name === "AbortError" || error?.code === "MAINTENANCE_DEADLINE")) {
+          throw unsure(Object.assign(new Error("Jobber request failed: aborted at the maintenance deadline."), { code: "MAINTENANCE_DEADLINE" }));
+        }
         throw unsure(new Error(`Jobber request failed: ${error.message}`));
       }
       if (response.status === 401 && attempt === 1) {
@@ -228,7 +236,11 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
       if (throttled && attempt < 4) {
         const t = json.extensions?.cost?.throttleStatus;
         const need = json.extensions?.cost?.requestedQueryCost || 1000;
-        await wait(t ? Math.min(6000, Math.max(500, ((need - t.currentlyAvailable) / t.restoreRate) * 1000)) : 1500);
+        const delay = t ? Math.min(6000, Math.max(500, ((need - t.currentlyAvailable) / t.restoreRate) * 1000)) : 1500;
+        if (!retryFitsDeadline(delay, requestSignal)) {
+          throw new Error("Jobber is busy right now (rate limited).");
+        }
+        await wait(delay);
         continue;
       }
       if (!response.ok) {
@@ -597,6 +609,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, toke
   // Read exact encoded IDs, never customer names or account-local job numbers.
   // Keep connections small and include pageInfo so incomplete evidence is detectable.
   async function readReportJobs(jobIds, { signal = AbortSignal.timeout(15_000), expanded = false } = {}) {
+    signal = maintenanceRequestSignal(signal, { attemptMs: 15_000 });
     const result = new Map();
     if (!jobIds.length) return result;
     const variables = Object.fromEntries(jobIds.map((id, i) => [`id${i}`, id]));

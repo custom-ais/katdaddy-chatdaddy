@@ -21,7 +21,7 @@ export function createSendGrid({ env = process.env, fetchImpl = fetch, recordUsa
   // This flag is operator attestation, not proof obtained from SendGrid.
   const configured = Boolean(key && !/[\r\n]/.test(key) && mailbox(from) && name.length <= 200 && !/[\x00-\x1f\x7f]/.test(name) && env.SENDGRID_SENDER_VERIFIED === 'true');
 
-  async function sendEmail(to, { subject, html, text, reportCsv } = {}) {
+  async function sendEmail(to, { subject, html, text, reportCsv, signal } = {}) {
     if (!configured) throw failure('SENDGRID_NOT_CONFIGURED', 'A verified email sender is not configured.');
     const content = [];
     if (typeof text === 'string' && text.trim()) content.push({ type: 'text/plain', value: text });
@@ -44,7 +44,7 @@ export function createSendGrid({ env = process.env, fetchImpl = fetch, recordUsa
         method: 'POST', redirect: 'error',
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ personalizations: [{ to: [{ email: to }] }], from: { email: from, ...(name ? { name } : {}) }, subject, content, attachments }),
-        signal: AbortSignal.timeout(10_000),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
       });
     } catch {
       // A timeout or interrupted response may have occurred after acceptance.

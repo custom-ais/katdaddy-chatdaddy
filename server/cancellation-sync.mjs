@@ -3,6 +3,7 @@ import { cancellationTopics, inspectCancellationSchedule, reviewableJobberCancel
 import { applyLifecycleEvent, handlesLifecycleTopic, matchLifecycleAppointments } from './jobber-lifecycle.mjs';
 import { deliverEmailOnce } from './email-notification.mjs';
 import { waitForRequestLock } from './request-lock.mjs';
+import { currentMaintenanceDeadline, raceDeadline } from './maintenance.mjs';
 const cancellationTopicSet = new Set(cancellationTopics);
 
 const queuePrefix = 'jobber:event:';
@@ -33,7 +34,7 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
         `Jobber cancelled ChatDaddy booking ${a.id}.`, `Customer: ${a.customerName}`, `Service: ${a.package}`,
         `Original appointment: ${date} (Arizona time).`, 'You can see the cancellation and commission adjustment in the Billing tab.',
       ].join('\n')},
-      sendEmail:({to,...message}) => sendgrid.sendEmail(to,message),
+      sendEmail:({to,...message}) => raceDeadline(sendgrid.sendEmail(to, { ...message, signal: currentMaintenanceDeadline()?.signal })),
     });
     let status = result.status;
     if (result.reason === 'claim_failed') {
@@ -103,6 +104,7 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
       if (work?.state !== 'pending' || work.next > clock()) return;
       try {
         const {event} = work;
+        currentMaintenanceDeadline()?.throwIfExpired();
         let matched = 0;
         if (handlesLifecycleTopic(event.topic)) {
           const lifecycle = await matchLifecycleAppointments({ store, jobber, event });
@@ -144,13 +146,17 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
     } finally { await lock.release(); }
   }
 
-  async function checkSubscriptions() {
+  async function checkSubscriptions({ signal } = {}) {
     if (env.VERCEL !== '1' || env.VERCEL_ENV !== 'production') return;
     const checkedAt = new Date(clock()).toISOString();
     let result;
     try {
-      result = await jobber.ensureCancellationSubscriptions(env.PUBLIC_ORIGIN || 'https://katdaddy-bookingbot.vercel.app');
-    } catch {
+      currentMaintenanceDeadline()?.throwIfExpired();
+      result = await raceDeadline(jobber.ensureCancellationSubscriptions(env.PUBLIC_ORIGIN || 'https://katdaddy-bookingbot.vercel.app'), currentMaintenanceDeadline());
+    } catch (error) {
+      if (error?.code === 'MAINTENANCE_DEADLINE' || signal?.aborted || currentMaintenanceDeadline()?.expired()) {
+        return { state: 'skipped', partial: true };
+      }
       await store.kvSet('jobber:cancellation-subscription-status', { state: 'needs_attention', checkedAt });
       throw new Error('Jobber cancellation subscription check failed.');
     }
@@ -160,33 +166,55 @@ export function createCancellationSync({ store, jobber, sendgrid, env, clock = D
     return { state };
   }
 
-  async function maintain({ deadline = Date.now() + 35_000 } = {}) {
+  async function maintain({ deadline = Date.now() + 35_000, signal } = {}) {
+    const expired = () => clock() >= deadline || Boolean(signal?.aborted) || Boolean(currentMaintenanceDeadline()?.expired());
+    const counts = { queued: 0, emails: 0, recovered: 0 };
+    let partial = false;
+    const queueCursor = await store.kvGet('jobber:maintain:queue-cursor') || '';
     const queued = await store.db.query(`select key from bob.kv where key like 'jobber:event:%' and value->>'state'='pending'
-      and (value->>'next')::bigint <= $1 order by (value->>'next')::bigint limit 40`,[clock()]);
+      and (value->>'next')::bigint <= $1 and key > $2 order by key limit 40`,[clock(), queueCursor]);
     for (const {key} of queued) {
-      if (Date.now() >= deadline) break;
-      await processEvent(key).catch(() => {}); // each failed event has a durable next attempt
+      if (expired()) { partial = true; break; }
+      try { await processEvent(key); }
+      catch { /* each failed event has a durable next attempt */ }
+      counts.queued++;
+      await store.kvSet('jobber:maintain:queue-cursor', key);
+      if (expired()) { partial = true; break; }
     }
+    if (!partial && !queued.length) await store.kvDel('jobber:maintain:queue-cursor');
+    else if (!partial && queued.length < 40) await store.kvDel('jobber:maintain:queue-cursor');
+
+    const emailCursor = await store.kvGet('jobber:maintain:email-cursor') || '';
     const waiting = await store.db.query(`select data from bob.appointments where data->>'cancellationSource'='jobber'
-      and data->>'cancellationEmailStatus' in ('pending','skipped')
-      order by (data->>'cancellationEmailStatus'='pending') desc, data->>'cancelledAt' desc limit 30`);
+      and data->>'cancellationEmailStatus' in ('pending','skipped') and id > $1
+      order by id limit 30`, [emailCursor]);
     for (const {data} of waiting) {
-      if (Date.now() >= deadline) break;
-      await notifyOwner(data);
+      if (expired()) { partial = true; break; }
+      try { await notifyOwner(data); }
+      catch (error) {
+        if (error?.code !== 'MAINTENANCE_DEADLINE' && !expired()) throw error;
+      }
+      counts.emails++;
+      await store.kvSet('jobber:maintain:email-cursor', data.id);
+      if (expired()) { partial = true; break; }
     }
+    if (!partial && waiting.length < 30) await store.kvDel('jobber:maintain:email-cursor');
+
     // Rotate across linked active appointments, even when activity on new bookings is high.
     // A missing calendar entry is never sufficient evidence to cancel a booking.
     const cursor = await store.kvGet('jobber:cancel-recovery-cursor') || '';
     const candidates = await store.db.query(`select data from bob.appointments where status in ('confirmed','in_progress')
       and data->>'source'='ai_bot' and jobber_job_id is not null order by (id <= $1), id limit 20`, [cursor]);
     for (const {data:a} of candidates) {
-      if (Date.now() >= deadline) break;
+      if (expired()) { partial = true; break; }
       try { await inspectSchedule(a); }
       catch { /* An unverified booking stays on the schedule and is checked on the next pass. */ }
+      counts.recovered++;
       await store.kvSet('jobber:cancel-recovery-cursor',a.id);
+      if (expired()) { partial = true; break; }
     }
     const delivery = await ownerEmailDelivery();
-    return { ownerEmailReady: delivery.enabled && delivery.configured };
+    return { ownerEmailReady: delivery.enabled && delivery.configured, partial, counts };
   }
   return { enqueue, processEvent, maintain, confirmReviewed, checkSubscriptions };
 }
