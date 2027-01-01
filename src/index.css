@@ -24,13 +24,6 @@ body { margin: 0; background: #f1f5f9; color: #0f172a; font-family: var(--font-s
 
 :focus-visible { outline: 3px solid #fdba74; outline-offset: 2px; }
 
-/* Unconfirmed-email actions stay readable while a send or dismiss is in flight. */
-.unconfirmed-emails button:disabled,
-.unconfirmed-emails button[aria-disabled="true"] {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 /* The chat's message box: a light neon-blue outline, instruction text and send arrow that glow. */
 .neon-field {
   border: 1.5px solid #7dd3fc;

@@ -218,11 +218,18 @@ test('pending disables every row action', async () => {
   assert.ok(buttons.every((button) => button.disabled));
   assert.equal(host.querySelector('button[aria-label="Refresh unconfirmed emails"]').disabled, true);
   assert.match(host.textContent, /Resending…/);
+  const page = await readFile(new URL('../src/admin/UnconfirmedEmailsPage.tsx', import.meta.url), 'utf8');
   const css = await readFile(new URL('../src/index.css', import.meta.url), 'utf8');
-  assert.match(css, /\.unconfirmed-emails button:disabled/);
-  assert.match(css, /\.unconfirmed-emails button\[aria-disabled="true"\]/);
-  assert.match(css, /cursor:\s*not-allowed/);
-  assert.match(css, /opacity:\s*0\.5/);
+  assert.match(page, /\.unconfirmed-emails button:disabled/);
+  assert.match(page, /\.unconfirmed-emails button\[aria-disabled="true"\]/);
+  assert.match(page, /opacity:1/);
+  assert.match(page, /background-image:none/);
+  assert.match(page, /background-color:#F1F5F9/);
+  assert.match(page, /border:1px solid #CBD5E1/);
+  assert.match(page, /color:#334155/);
+  assert.match(page, /cursor:not-allowed/);
+  assert.doesNotMatch(css, /\.unconfirmed-emails button:disabled/);
+  assert.doesNotMatch(css, /opacity:\s*0\.5/);
   await act(async () => { release(); await pending; });
 });
 
@@ -239,6 +246,11 @@ test('successful resend and handle show status messages', async () => {
   await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Resend email for Job 4411"]').click(); });
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   assert.match(host.textContent, /Resent the cancellation email for Job 4411\./);
+  const success = [...host.querySelectorAll('[role="status"]')].find((node) => /Resent the cancellation email/.test(node.textContent || ''));
+  assert.ok(success);
+  assert.match(success.className, /bg-emerald-50/);
+  assert.match(success.className, /text-emerald-900/);
+  assert.doesNotMatch(success.className, /bg-amber-50/);
   await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Mark as handled for Job 4412"]').click(); });
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   assert.match(host.textContent, /Marked the completion email for Job 4412 as handled\./);
@@ -339,13 +351,75 @@ test('confirm copy includes type, job, and the exact duplicate warning', async (
   const { act } = require('react');
   await act(async () => { document.querySelector('button[aria-label="Resend email for Job 4411"]').click(); });
   assert.equal(confirms.length, 1);
-  assert.match(confirms[0].title, /Cancellation/);
-  assert.match(confirms[0].title, /Job 4411/);
+  assert.equal(confirms[0].title, 'Resend cancellation email for Job 4411?');
   assert.equal(confirms[0].message, 'The original email may already have been delivered. Resending may send a duplicate to o***@e***.test.');
   assert.equal(confirms[0].danger, true);
   await act(async () => { document.querySelector('button[aria-label="Mark as handled for Job 4411"]').click(); });
   assert.equal(confirms.length, 2);
+  assert.equal(confirms[1].title, 'Mark cancellation email as handled for Job 4411?');
   assert.equal(confirms[1].message, 'This dismisses the unconfirmed cancellation email for Job 4411 without sending it again.');
+});
+
+test('manual Refresh after a successful action does not move focus back to a row', async () => {
+  installDom();
+  let listed = items.slice();
+  const { host, act } = await loadPage({
+    apiImpl: async (path, options = {}) => {
+      if (path === '/api/admin/unconfirmed-emails') return { items: listed };
+      listed = listed.filter((item) => item.id !== options.body?.id);
+      return { handled: true };
+    },
+  });
+  await act(async () => { host.querySelector('.md\\:hidden button[aria-label="Mark as handled for Job 4411"]').click(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  assert.equal(document.activeElement?.getAttribute('aria-label'), 'Resend email for Job 4412');
+  const refresh = host.querySelector('button[aria-label="Refresh unconfirmed emails"]');
+  refresh.focus();
+  await act(async () => { refresh.click(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  assert.equal(document.activeElement, refresh);
+  assert.notEqual(document.activeElement?.getAttribute('aria-label'), 'Resend email for Job 4412');
+});
+
+async function assertFocusAfterError({ desktop, fail }) {
+  installDom();
+  mockViewport(desktop);
+  let loads = 0;
+  const { host, act, ApiError } = await loadPage({
+    apiImpl: async (path) => {
+      if (path === '/api/admin/unconfirmed-emails') {
+        loads += 1;
+        if (fail === '409-reload' && loads > 1) throw new Error('list unavailable');
+        return { items };
+      }
+      if (fail === '503') throw new ApiError(503, 'The email could not be resent.');
+      throw new ApiError(409, 'This email was already handled.', 'ALREADY_HANDLED');
+    },
+  });
+  const layout = desktop ? '.md\\:block' : '.md\\:hidden';
+  const trigger = host.querySelector(`${layout} button[aria-label="Resend email for Job 4411"]`);
+  await act(async () => { trigger.click(); });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+  assert.notEqual(document.activeElement, document.body);
+  if (fail === '503') {
+    assert.equal(document.activeElement?.getAttribute('aria-label'), 'Resend email for Job 4411');
+    assert.ok(document.activeElement?.closest(layout));
+  } else {
+    assert.equal(host.querySelector('button[aria-label="Resend email for Job 4411"]'), null);
+    const fallback = document.activeElement?.getAttribute('aria-label') || document.activeElement?.textContent;
+    assert.ok(fallback === 'Resend email for Job 4412' || fallback === 'Unconfirmed emails');
+    if (document.activeElement?.getAttribute('aria-label')) assert.ok(document.activeElement.closest(layout));
+  }
+}
+
+test('after a 503, focus returns to the trigger at 390px and desktop', async () => {
+  await assertFocusAfterError({ desktop: false, fail: '503' });
+  await assertFocusAfterError({ desktop: true, fail: '503' });
+});
+
+test('after a 409 with a failed reload, focus lands on a visible fallback at 390px and desktop', async () => {
+  await assertFocusAfterError({ desktop: false, fail: '409-reload' });
+  await assertFocusAfterError({ desktop: true, fail: '409-reload' });
 });
 
 test('ConfirmDialog traps Tab, marks the background inert, and restores focus', async () => {

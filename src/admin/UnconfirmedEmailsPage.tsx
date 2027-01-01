@@ -43,6 +43,7 @@ export function UnconfirmedEmailsPage() {
   const [items, setItems] = useState<Item[] | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [noticeTone, setNoticeTone] = useState<'success' | 'warning'>('warning');
   const [rowAlerts, setRowAlerts] = useState<Record<string, RowAlert>>({});
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingAction | null>(null);
@@ -50,7 +51,13 @@ export function UnconfirmedEmailsPage() {
   const cardActionRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const tableActionRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const pendingFocus = useRef<FocusTarget | null>(null);
+  const [focusTick, setFocusTick] = useState(0);
   const alertAttempts = useRef<Record<string, number>>({});
+
+  const queueFocus = (target: FocusTarget) => {
+    pendingFocus.current = target;
+    setFocusTick((tick) => tick + 1);
+  };
 
   const load = async () => {
     setError('');
@@ -77,13 +84,17 @@ export function UnconfirmedEmailsPage() {
       visibleActions()[`${target}:resend`]?.focus();
       return;
     }
-    visibleActions()[`${target.triggerId}:${target.action}`]?.focus();
+    const trigger = visibleActions()[`${target.triggerId}:${target.action}`];
+    if (trigger && !trigger.disabled) trigger.focus();
+    else headingRef.current?.focus();
   };
 
   useEffect(() => {
-    if (!pendingFocus.current || items == null) return;
-    focusVisible(pendingFocus.current, items);
-  }, [items]);
+    if (!pendingFocus.current || items == null || busy) return;
+    const target = pendingFocus.current;
+    pendingFocus.current = null;
+    focusVisible(target, items);
+  }, [items, busy, focusTick]);
 
   const nextFocusTarget = (id: string, list = items || []) => {
     const index = list.findIndex((item) => item.id === id);
@@ -103,15 +114,15 @@ export function UnconfirmedEmailsPage() {
 
   const finishHandled = async (item: Item) => {
     const remaining = (items || []).filter((row) => row.id !== item.id);
-    pendingFocus.current = nextFocusTarget(item.id);
+    queueFocus(nextFocusTarget(item.id));
     setItems(remaining);
+    setNoticeTone('warning');
     setNotice(`The ${typeSentence(item)} email for ${jobLabel(item)} was already handled.`);
     clearRowAlert(item.id);
     const refreshed = await load();
     setNotice(refreshed
       ? `The ${typeSentence(item)} email for ${jobLabel(item)} was already handled. The list has been updated.`
       : `The ${typeSentence(item)} email for ${jobLabel(item)} was already handled. Couldn't refresh the list. Try Refresh.`);
-    if (!refreshed) focusVisible(pendingFocus.current || 'heading', remaining);
   };
 
   const beginAction = (item: Item, action: 'resend' | 'handle') => {
@@ -125,7 +136,7 @@ export function UnconfirmedEmailsPage() {
 
   const resend = async (item: Item) => {
     const ok = await askConfirm({
-      title: `Resend ${typeLabel(item)} email for ${jobLabel(item)}?`,
+      title: `Resend ${typeSentence(item)} email for ${jobLabel(item)}?`,
       message: `The original email may already have been delivered. Resending may send a duplicate to ${item.recipient}.`,
       confirmLabel: 'Resend email',
       cancelLabel: 'Cancel',
@@ -147,19 +158,19 @@ export function UnconfirmedEmailsPage() {
             text: `Resend to ${item.recipient} was not confirmed: ${detail}. Check the provider log before trying again.`,
           },
         }));
-        pendingFocus.current = { triggerId: item.id, action: 'resend' };
-        const refreshed = await load();
-        if (!refreshed) focusVisible({ triggerId: item.id, action: 'resend' }, items);
+        queueFocus({ triggerId: item.id, action: 'resend' });
+        await load();
         return;
       }
-      pendingFocus.current = nextFocusTarget(item.id);
+      queueFocus(nextFocusTarget(item.id));
+      setNoticeTone('success');
       setNotice(`Resent the ${typeSentence(item)} email for ${jobLabel(item)}.`);
       await load();
     } catch (reason) {
       if (alreadyHandled(reason)) await finishHandled(item);
       else {
         setError((reason as Error).message || 'The email could not be resent.');
-        focusVisible({ triggerId: item.id, action: 'resend' }, items);
+        queueFocus({ triggerId: item.id, action: 'resend' });
       }
     } finally {
       setBusy(false);
@@ -169,7 +180,7 @@ export function UnconfirmedEmailsPage() {
 
   const handle = async (item: Item) => {
     const ok = await askConfirm({
-      title: 'Mark as handled?',
+      title: `Mark ${typeSentence(item)} email as handled for ${jobLabel(item)}?`,
       message: `This dismisses the unconfirmed ${typeSentence(item)} email for ${jobLabel(item)} without sending it again.`,
       confirmLabel: 'Mark as handled',
       cancelLabel: 'Cancel',
@@ -179,14 +190,15 @@ export function UnconfirmedEmailsPage() {
     beginAction(item, 'handle');
     try {
       await api('/api/admin/unconfirmed-emails/handle', { method: 'POST', body: { id: item.id } });
-      pendingFocus.current = nextFocusTarget(item.id);
+      queueFocus(nextFocusTarget(item.id));
+      setNoticeTone('success');
       setNotice(`Marked the ${typeSentence(item)} email for ${jobLabel(item)} as handled.`);
       await load();
     } catch (reason) {
       if (alreadyHandled(reason)) await finishHandled(item);
       else {
         setError((reason as Error).message || 'The email could not be marked as handled.');
-        focusVisible({ triggerId: item.id, action: 'handle' }, items);
+        queueFocus({ triggerId: item.id, action: 'handle' });
       }
     } finally {
       setBusy(false);
@@ -230,6 +242,7 @@ export function UnconfirmedEmailsPage() {
 
   return (
     <section className="unconfirmed-emails space-y-5">
+      <style>{`.unconfirmed-emails button:disabled,.unconfirmed-emails button[aria-disabled="true"]{opacity:1;background-image:none;background-color:#F1F5F9;border:1px solid #CBD5E1;color:#334155;cursor:not-allowed;box-shadow:none}`}</style>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-black tracking-tight text-slate-900 sm:text-3xl">Unconfirmed emails</h1>
@@ -239,7 +252,7 @@ export function UnconfirmedEmailsPage() {
           <RefreshCw size={16} /> Refresh
         </button>
       </div>
-      {notice && <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900">{notice}</p>}
+      {notice && <p role="status" className={`rounded-xl border p-3 text-sm font-semibold ${noticeTone === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>{notice}</p>}
       {error && <ErrorNote>{error}</ErrorNote>}
       {items == null && !error ? <p role="status" className="text-sm text-slate-600">Loading unconfirmed emails…</p> : null}
       {items && items.length === 0 ? (
