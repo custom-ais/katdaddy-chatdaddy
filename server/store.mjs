@@ -20,6 +20,16 @@ export function createStore(db, { clock = Date.now } = {}) {
     bookingNumbersReady ??= bookingNumberColumnsReady(db);
     return bookingNumbersReady;
   };
+  const assignBookingNumberSafely = async (appt, status) => {
+    if (!(await bookingNumbers())) return;
+    try {
+      await assignBookingNumber(store, appt, { status });
+    } catch (error) {
+      const message = String(error?.message || error).replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "[address]").replace(/[A-Za-z0-9_.-]{32,}/g, "[hidden]").slice(0, 240);
+      console.warn("booking_number.assign_failed", { appointmentId: appt?.id || null, error: message });
+      try { await store.log("booking_number.assign_failed", { appointmentId: appt?.id || null, error: message }, { level: "warning" }); } catch {}
+    }
+  };
 
   const store = {
     db,
@@ -183,7 +193,7 @@ export function createStore(db, { clock = Date.now } = {}) {
         ],
       );
       if (!rows.length) return false;
-      if (await bookingNumbers()) await assignBookingNumber(store, appt, { status });
+      await assignBookingNumberSafely(appt, status);
       return true;
     },
     async updateAppointment(appt, expectedRevision = appt.revision ?? 0) {
@@ -206,7 +216,7 @@ export function createStore(db, { clock = Date.now } = {}) {
         [appt.technicianId, start, start + appt.durationMins * 60_000, appt.status, json(appt), appt.jobber?.jobId || null, appt.jobber?.visitId || null, appt.id, expectedRevision],
       );
       if (!changed.length) throw Object.assign(new Error('The appointment changed. Refresh to see its current status.'), {status:409});
-      if (await bookingNumbers()) await assignBookingNumber(store, appt, { status: appt.status });
+      await assignBookingNumberSafely(appt, appt.status);
     },
     async deleteAppointment(id) {
       await q("delete from bob.appointments where id=$1", [id]);

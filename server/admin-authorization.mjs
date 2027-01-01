@@ -18,6 +18,7 @@ const routes = [
   ['GET', /^\/api\/admin\/owner-sms-consent$/, ['ownerSms.manage']],
   ['POST', /^\/api\/admin\/owner-sms-consent$/, ['ownerSms.manage']],
   ['POST', /^\/api\/admin\/booking-report\/test$/, ['integrations.manage']],
+  ['POST', /^\/api\/admin\/booking-report\/resend$/, ['integrations.manage']],
   ['GET', /^\/api\/admin\/maps-key$/, ['settings.coverage.view']],
   ['GET', /^\/api\/admin\/revenue-pace$/, ['settings.schedule.view','finance.view']],
   ['GET', /^\/api\/admin\/api-costs$/, ['finance.view']],
@@ -57,6 +58,7 @@ export function requireAdminRoute(principal, method, path) {
   if (path === '/api/admin/owner-sms-consent' && !isMaster(principal)) throw forbidden();
   // The booking report goes to the ChatDaddy operator; only the Master Admin can send a test.
   if (path === '/api/admin/booking-report/test' && !isMaster(principal)) throw forbidden();
+  if (path === '/api/admin/booking-report/resend' && !isMaster(principal)) throw forbidden();
   if (path === '/api/admin/api-costs' && !isMaster(principal)) throw forbidden();
   if (/^\/api\/admin\/billing(?:\/|$)/.test(path) && !isMaster(principal)) throw forbidden();
   const route = routes.find(([verb,pattern]) => verb === method && pattern.test(path));
@@ -342,6 +344,10 @@ export function projectAdminResponse(principal,method,path,body) {
   if (hasPermission(principal,'users.manage') && /^\/api\/admin\/(?:users|invitations)(?:\/|$)/.test(path)) return clone(body);
   if (hasPermission(principal,'ownerSms.manage') && path === '/api/admin/owner-sms-consent') return clone(body);
   if (isMaster(principal) && path === '/api/admin/booking-report/test') return pick(body,['status','to']);
+  if (isMaster(principal) && path === '/api/admin/booking-report/resend') {
+    const result = object(body?.result) ? pick(body.result, ['status','reason','providerStatus','providerError','code','error','kind','recordId','provider','delivery','messageId','at']) : body?.result ?? null;
+    return { appointmentId: typeof body?.appointmentId === 'string' ? body.appointmentId : '', resent: body?.resent === true, result };
+  }
   if (path === '/api/admin/maps-key') return pick(body,['key']);
   if (path === '/api/admin/revenue-pace') return pick(body,['pace']);
   if (isMaster(principal) && path === '/api/admin/api-costs') return clone(body);

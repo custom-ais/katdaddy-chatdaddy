@@ -150,6 +150,8 @@ test("a verified reschedule updates times and regenerated visit IDs, then dedupe
   assert.match(h.messages[0].text, /Arizona time/);
   assert.match(h.messages[0].text, /7802/);
   assert.match(h.messages[0].text, /secure.getjobber.com/);
+  assert.match(h.messages[0].text, /Previous appointment:.*11:00 AM.*12:00 PM/);
+  assert.match(h.messages[0].text, /New appointment:.*11:00 AM.*12:00 PM/);
 
   await h.sync.processEvent(await h.sync.enqueue({ ...event, occurredAt: "2026-12-03T17:01:00.000Z" }));
   assert.equal(h.messages.filter(message => /rescheduled/.test(message.subject)).length, 1);
@@ -159,6 +161,33 @@ test("a verified reschedule updates times and regenerated visit IDs, then dedupe
   await h.sync.processEvent(await h.sync.enqueue({ ...event, occurredAt: "2026-12-03T17:02:00.000Z" }));
   assert.equal((await h.appointment()).scheduledAt, secondStart);
   assert.equal(h.messages.filter(message => /rescheduled/.test(message.subject)).length, 2);
+});
+
+test("a duration-only Jobber edit saves the new end time and sends no reschedule email", async t => {
+  const longerEnd = "2026-12-03T19:30:00.000Z";
+  const h = await fixture(t);
+  h.setJob(jobRecord({ visits: page({ ...upcomingVisit, endAt: longerEnd }) }));
+  await h.sync.processEvent(await h.sync.enqueue(signed("JOB_UPDATE", "job-1")));
+  const saved = await h.appointment();
+  const row = await h.row();
+  assert.equal(saved.scheduledAt, start);
+  assert.equal(saved.durationMins, 90);
+  assert.equal(Number(row.start_ms), Date.parse(start));
+  assert.equal(Number(row.end_ms), Date.parse(longerEnd));
+  assert.equal(saved.jobberStatus.rescheduledFrom, null);
+  assert.equal(h.messages.filter(message => /rescheduled/.test(message.subject)).length, 0);
+});
+
+test("a real start-time change emails the previous and new start and end", async t => {
+  const moved = { id: "visit-1", isComplete: false, completedAt: null, visitStatus: "UPCOMING", startAt: laterStart, endAt: laterEnd };
+  const h = await fixture(t, { job: jobRecord({ visits: page(moved) }) });
+  await h.sync.processEvent(await h.sync.enqueue(signed("VISIT_UPDATE", "visit-1")));
+  const mail = h.messages.find(message => /rescheduled/.test(message.subject));
+  assert.ok(mail, "a start-time change sends a reschedule email");
+  assert.match(mail.text, /Previous appointment: Dec 3, 2026, 11:00 AM – Dec 3, 2026, 12:00 PM \(Arizona time\)/);
+  assert.match(mail.text, /New appointment: Dec 4, 2026, 11:00 AM – Dec 4, 2026, 12:00 PM \(Arizona time\)/);
+  assert.equal((await h.appointment()).scheduledAt, laterStart);
+  assert.equal((await h.appointment()).durationMins, 60);
 });
 
 test("completion and invoice notices stay in parity with verifyReportAppointments and persist jobberStatus", async t => {
@@ -220,7 +249,7 @@ test("lifecycle email kinds are accepted once by deliverEmailOnce", async () => 
     clock: () => 100,
   };
   for (const [kind, id] of [
-    ["booking_rescheduled", "DVS-LIFE-1:1796407200000:1796410800000"],
+    ["booking_rescheduled", "DVS-LIFE-1:1796407200000"],
     ["booking_completed", "DVS-LIFE-1"],
     ["booking_invoiced", "DVS-LIFE-1:4521"],
   ]) {
@@ -228,6 +257,6 @@ test("lifecycle email kinds are accepted once by deliverEmailOnce", async () => 
     assert.equal((await deliverEmailOnce({ ...args, kind, id })).status, "already_attempted");
   }
   assert.equal(calls, 3);
-  assert.equal((await deliverEmailOnce({ ...args, kind: "booking_rescheduled", id: "DVS-LIFE-1:1796493600000:1796497200000" })).status, "accepted");
+  assert.equal((await deliverEmailOnce({ ...args, kind: "booking_rescheduled", id: "DVS-LIFE-1:1796493600000" })).status, "accepted");
   assert.equal(calls, 4);
 });

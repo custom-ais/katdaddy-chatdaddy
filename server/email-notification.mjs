@@ -4,6 +4,19 @@ const normalizeRecipient = value => {
   const address = typeof value === 'string' ? value.trim().toLowerCase() : '';
   return address.length <= 254 && /^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(address) ? address : null;
 };
+const providerDetail = (source) => {
+  const status = Number.isInteger(source?.httpStatus) ? source.httpStatus
+    : Number.isInteger(source?.statusCode) ? source.statusCode
+    : Number.isInteger(source?.providerStatus) ? source.providerStatus
+    : null;
+  const body = typeof source?.bodySummary === 'string' ? source.bodySummary.replace(/\s+/g, ' ').trim().slice(0, 300)
+    : typeof source?.providerError === 'string' ? source.providerError.replace(/\s+/g, ' ').trim().slice(0, 300)
+    : '';
+  return {
+    ...(status != null ? { providerStatus: status } : {}),
+    ...(body ? { providerError: body } : {}),
+  };
+};
 
 /** Durable at-most-once attempt, NOT guaranteed delivery. A permanent unique claim
  * precedes the provider call. Neither changed recipients nor ambiguous timeouts
@@ -28,15 +41,16 @@ export async function deliverEmailOnce({ store, kind, id, to, enabled, configure
   try {
     const response = await sendEmail({ ...message, to: recipient });
     result = response?.rejected === true
-      ? { ...record, status: 'rejected', reason: 'provider_rejected' }
+      ? { ...record, status: 'rejected', reason: 'provider_rejected', ...providerDetail(response) }
       : response?.status === 'accepted'
-        ? { ...record, status: 'accepted', messageId: response?.messageId || response?.id || null }
-        : { ...record, status: 'failed_or_uncertain', reason: 'invalid_provider_response' };
+        ? { ...record, status: 'accepted', messageId: response?.messageId || response?.id || null, ...providerDetail(response) }
+        : { ...record, status: 'failed_or_uncertain', reason: 'invalid_provider_response', ...providerDetail(response) };
   } catch (error) {
-    result = { ...record, status: (error?.rejected === true || error?.code === 'SENDGRID_REJECTED' && error?.uncertain === false) ? 'rejected' : 'failed_or_uncertain', reason: (error?.rejected === true || error?.code === 'SENDGRID_REJECTED' && error?.uncertain === false) ? 'provider_rejected' : 'provider_request_failed' };
+    result = { ...record, status: (error?.rejected === true || error?.code === 'SENDGRID_REJECTED' && error?.uncertain === false) ? 'rejected' : 'failed_or_uncertain', reason: (error?.rejected === true || error?.code === 'SENDGRID_REJECTED' && error?.uncertain === false) ? 'provider_rejected' : 'provider_request_failed', ...providerDetail(error) };
   }
-  // Never clear the permanent claim, propagate provider detail, or roll back booking.
+  // Never clear the permanent claim or roll back booking. Provider HTTP status and a
+  // short error-body summary are stored so a rejected send can be diagnosed.
   try { await store.kvSet(key, result); } catch {}
-  try { await store.log(`email_notification.${result.status}`, { kind, recordId: id, provider: 'SendGrid', status: result.status, delivery: result.delivery }, { level: result.status === 'accepted' ? 'info' : 'warning' }); } catch {}
+  try { await store.log(`email_notification.${result.status}`, { kind, recordId: id, provider: 'SendGrid', status: result.status, delivery: result.delivery, ...(result.providerStatus != null ? { providerStatus: result.providerStatus } : {}), ...(result.providerError ? { providerError: result.providerError } : {}) }, { level: result.status === 'accepted' ? 'info' : 'warning' }); } catch {}
   return result;
 }

@@ -4,6 +4,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { bookingTotals, bookingReportEmail, billingCycleLabel, BOOKING_REPORT_TO, COMMISSION_CENTS } from "../server/booking-report.mjs";
+import { createSendGrid } from "../server/sendgrid.mjs";
+import { createAdminAuth } from "../server/admin-auth.mjs";
 import { harness, contact } from "./helpers.mjs";
 
 const appt = (id, createdAt, price, extra = {}) => ({ id, createdAt, price, source: "ai_bot", status: "confirmed", ...extra });
@@ -269,8 +271,149 @@ test("the report doesn't depend on customer email confirmations, and a booking s
   assert.equal(r.status, 201, "a failed report never undoes a booking");
 });
 
+const reportLogs = async (store, appointmentId) =>
+  (await store.activity({ limit: 100 })).items.filter((item) => item.kind === "booking_report.result" && (!appointmentId || item.details?.appointmentId === appointmentId));
+
+async function masterSession(h) {
+  const password = "Synthetic-local-account-password-2026";
+  await h.login();
+  const auth = createAdminAuth({ store: h.store, clock: h.store.clock });
+  const claim = await auth.prepareOwnerBootstrap({ email: "owner@example.test", name: "Synthetic Owner" });
+  assert.equal((await h.call("/api/admin/owner-bootstrap/accept", { method: "POST", body: { token: claim.token, password } })).status, 200);
+  const login = await h.call("/api/admin/login", { method: "POST", body: { email: "owner@example.test", password } });
+  await auth.activateNamedMode({ ownerId: claim.user.id });
+  return { password, master: login.cookie, auth, ownerId: claim.user.id };
+}
+
+test("a SendGrid rejection still confirms the booking and stores the provider HTTP status", async (t) => {
+  const sgEnv = {
+    SENDGRID_API_KEY: "fake-private-key",
+    SENDGRID_FROM_EMAIL: "office@example.com",
+    SENDGRID_FROM_NAME: "Test Office",
+    SENDGRID_SENDER_VERIFIED: "true",
+  };
+  const sendgrid = createSendGrid({
+    env: sgEnv,
+    fetchImpl: async () => new Response(JSON.stringify({ errors: [{ message: "from address does not match a verified Sender Identity" }] }), { status: 403 }),
+  });
+  const h = await harness(t, { sendgrid, env: { ...sgEnv, BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });
+  const booked = await h.book("cleaning");
+  assert.equal(booked.status, 201, JSON.stringify(booked.data));
+  const kv = await h.store.kvGet(`email-notification:booking_report:${booked.data.receipt.id}`);
+  assert.equal(kv.status, "rejected");
+  assert.equal(kv.providerStatus, 403);
+  assert.match(String(kv.providerError || ""), /verified Sender Identity/);
+  assert.equal(JSON.stringify(kv).includes(sgEnv.SENDGRID_API_KEY), false);
+  const [log] = await reportLogs(h.store, booked.data.receipt.id);
+  assert.equal(log.details.status, "rejected");
+  assert.equal(log.details.providerStatus, 403);
+  assert.equal(log.details.reason, "provider_rejected");
+});
+
+test("each booking-report skip reason is returned and logged", async (t) => {
+  const sendgrid = mailer();
+  const off = await harness(t, { sendgrid, env: { BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: "off" } });
+  const skipped = await off.book("cleaning");
+  assert.equal(skipped.status, 201);
+  assert.equal((await reportLogs(off.store, skipped.data.receipt.id))[0].details.reason, "recipient_off");
+
+  const unconfigured = await harness(t, { sendgrid: { configured: false, async sendEmail() { throw new Error("unused"); } }, env: { BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });
+  const noSender = await unconfigured.book("cleaning");
+  assert.equal(noSender.status, 201);
+  assert.equal((await reportLogs(unconfigured.store, noSender.data.receipt.id))[0].details.reason, "sender_unconfigured");
+
+  const h = await harness(t, { sendgrid: mailer(), env: { BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });
+  const { master } = await masterSession(h);
+  await h.store.insertAppointment({
+    id: "DVS-OFFICE", source: "phone_dispatch", status: "confirmed", customerName: "Office Customer",
+    phone: "6235550100", email: "office@example.test", address: "100 W Test St", city: "Buckeye", zip: "85326",
+    package: "Cleaning", price: 179, technicianId: "tech-ryan", scheduledAt: "2026-09-23T16:00:00Z",
+    durationMins: 60, createdAt: "2026-09-21T20:00:00Z", revision: 1,
+  });
+  const office = await h.call("/api/admin/booking-report/resend", { method: "POST", cookie: master, body: { appointmentId: "DVS-OFFICE" } });
+  assert.equal(office.status, 200, JSON.stringify(office.data));
+  assert.equal(office.data.result.reason, "not_ai_bot");
+  assert.equal((await reportLogs(h.store, "DVS-OFFICE"))[0].details.reason, "not_ai_bot");
+
+  await h.store.insertAppointment({
+    id: "DVS-PENDING", source: "ai_bot", status: "confirming", customerName: "Pending Customer",
+    phone: "6235550101", email: "pending@example.test", address: "100 W Test St", city: "Buckeye", zip: "85326",
+    package: "Cleaning", price: 179, technicianId: "tech-ryan", scheduledAt: "2026-09-23T17:00:00Z",
+    durationMins: 60, createdAt: "2026-09-21T20:00:00Z", revision: 1,
+  }, { status: "confirming" });
+  const pending = await h.call("/api/admin/booking-report/resend", { method: "POST", cookie: master, body: { appointmentId: "DVS-PENDING" } });
+  assert.equal(pending.data.result.reason, "not_confirmed");
+  assert.equal((await reportLogs(h.store, "DVS-PENDING"))[0].details.reason, "not_confirmed");
+
+  const booked = await h.book("cleaning", { ...contact, email: "tester@example.test" });
+  assert.equal(booked.status, 201);
+  const seed = await h.store.appointment(booked.data.receipt.id);
+  await h.store.kvDel(`email-notification:booking_report:${seed.id}`);
+  await h.store.kvSet("billing:tester:" + seed.id, { accountId: seed.jobber.accountId, jobId: seed.jobber.jobId });
+  const tester = await h.call("/api/admin/booking-report/resend", { method: "POST", cookie: master, body: { appointmentId: seed.id } });
+  assert.equal(tester.data.result.reason, "excluded_tester");
+  assert.equal((await reportLogs(h.store, seed.id)).some((item) => item.details.reason === "excluded_tester"), true);
+});
+
+test("booking still returns 201 when booking_number assignment throws", async (t) => {
+  const sendgrid = mailer();
+  const h = await harness(t, { sendgrid, env: { BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });
+  const first = await h.book("cleaning", { ...contact, email: "first@example.test" });
+  assert.equal(first.status, 201, JSON.stringify(first.data));
+  await h.db.query("drop table bob.booking_counters");
+  const booked = await h.book("cleaning", { ...contact, name: "Second Customer", email: "second@example.test" });
+  assert.equal(booked.status, 201, JSON.stringify(booked.data));
+  const saved = await h.store.appointment(booked.data.receipt.id);
+  assert.equal(saved.status, "confirmed");
+  assert.equal(saved.bookingNumber, undefined);
+  const failures = (await h.store.activity({ limit: 100 })).items.filter((item) => item.kind === "booking_number.assign_failed");
+  assert.equal(failures.some((item) => item.details?.appointmentId === booked.data.receipt.id), true);
+});
+
+test("resend refuses without admin auth, retries an unaccepted report, and no-ops after acceptance", async (t) => {
+  let reject = true;
+  const sendgrid = {
+    configured: true,
+    calls: [],
+    async sendEmail(to, message) {
+      sendgrid.calls.push({ to, ...message });
+      if (reject && to === "bookings@custom-ais.com") {
+        throw Object.assign(new Error("The email provider rejected this request."), { code: "SENDGRID_REJECTED", uncertain: false, httpStatus: 403, bodySummary: "forbidden sender" });
+      }
+      return { status: "accepted", messageId: `m-${sendgrid.calls.length}`, httpStatus: 202 };
+    },
+  };
+  const h = await harness(t, { sendgrid, env: { BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });
+  const booked = await h.book("cleaning");
+  assert.equal(booked.status, 201, JSON.stringify(booked.data));
+  const id = booked.data.receipt.id;
+  assert.equal((await h.store.kvGet(`email-notification:booking_report:${id}`)).status, "rejected");
+
+  assert.equal((await h.call("/api/admin/booking-report/resend", { method: "POST", body: { appointmentId: id } })).status, 401);
+
+  const { master, password, auth } = await masterSession(h);
+  const issued = await h.call("/api/admin/users/invite", { method: "POST", cookie: master, body: { email: "office@example.test", name: "Office", permissions: ["appointments.view", "settings.connections.view"] } });
+  await h.call("/api/admin/invite/accept", { method: "POST", body: { token: issued.data.token, password } });
+  const member = (await h.call("/api/admin/login", { method: "POST", body: { email: "office@example.test", password } })).cookie;
+  assert.equal((await h.call("/api/admin/booking-report/resend", { method: "POST", cookie: member, body: { appointmentId: id } })).status, 403);
+
+  reject = false;
+  const resent = await h.call("/api/admin/booking-report/resend", { method: "POST", cookie: master, body: { appointmentId: id } });
+  assert.equal(resent.status, 200, JSON.stringify(resent.data));
+  assert.equal(resent.data.result.status, "accepted");
+  assert.equal(resent.data.resent, true);
+  const reportCalls = () => sendgrid.calls.filter((c) => c.to === "bookings@custom-ais.com").length;
+  assert.equal(reportCalls(), 2);
+
+  const again = await h.call("/api/admin/booking-report/resend", { method: "POST", cookie: master, body: { appointmentId: id } });
+  assert.equal(again.status, 200, JSON.stringify(again.data));
+  assert.equal(again.data.resent, false);
+  assert.equal(again.data.result.status, "accepted");
+  assert.equal(reportCalls(), 2);
+  void auth;
+});
+
 test("only the Master Admin can send a test report, and it says whether SendGrid accepted it", async (t) => {
-  const { createAdminAuth } = await import("../server/admin-auth.mjs");
   const password = "Synthetic-local-account-password-2026";
   const sendgrid = mailer();
   const h = await harness(t, { sendgrid, env: { BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });

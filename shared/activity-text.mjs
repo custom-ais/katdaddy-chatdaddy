@@ -89,6 +89,7 @@ const REQUESTS = [
   ["GET", /^\/api\/admin\/jobber\/connect$/, "team", "connect Jobber", "started connecting Jobber"],
   ["POST", /^\/api\/admin\/jobber\/client-hub/, "team", "save the Jobber Client Hub link", "saved the Jobber Client Hub link"],
   ["POST", /^\/api\/admin\/booking-report\/test$/, "team", "send a test booking report", "sent a test booking report"],
+  ["POST", /^\/api\/admin\/booking-report\/resend$/, "team", "resend a booking report", "resent a booking report"],
   ["GET", /^\/api\/admin\/billing\/reports(?:\/csv)?$/, "team", "view client reports", "viewed client reports"],
   ["POST", /^\/api\/admin\/billing\/reports$/, "team", "create a client report", "created a client report"],
   ["PATCH", /^\/api\/admin\/billing\/reports$/, "team", "change the client report schedule", "changed the client report schedule"],
@@ -163,6 +164,11 @@ const SKIP_REASONS = {
   no_consent: "The customer didn't agree to receive texts.",
   missing_phone: "There's no phone number on the booking.",
   not_confirmed: "The booking isn't confirmed yet.",
+  recipient_off: "Booking report emails are turned off.",
+  not_ai_bot: "Only ChatDaddy bookings get this report.",
+  excluded_tester: "This booking is marked as a test, so the operator report was skipped.",
+  sender_unconfigured: "The email service isn't set up.",
+  report_unavailable: "BOB couldn't finish sending the booking report.",
   sms_scope_owner_alerts_only: "Texting is limited to owner alerts, so other texts aren't sent.",
   emergency_texts_off: "Emergency texts are turned off.",
   owner_alerts_off: "Owner text alerts are off, or there's no owner phone number.",
@@ -380,6 +386,22 @@ function describeKind(kind, d) {
       return { title: "Customer cancelled their request to the team", detail: "They no longer need an answer on that time.", tone: "info" };
     case "booking_report.test":
       return describeSend("a test booking report", d.status === "uncertain" ? "failed_or_uncertain" : d.status, { email: true });
+    case "booking_report.result": {
+      const sent = describeSend("the booking report email", d.status, { reason: d.reason, email: true });
+      const extra = [
+        d.appointmentId ? `Booking ${d.appointmentId}.` : "",
+        Number.isInteger(d.providerStatus) ? `Provider HTTP ${d.providerStatus}.` : "",
+        str(d.providerError) ? `Provider said: "${str(d.providerError)}".` : "",
+        str(d.error) ? str(d.error) : "",
+      ].filter(Boolean).join(" ");
+      return { ...sent, detail: [sent.detail, extra].filter(Boolean).join(" ") };
+    }
+    case "booking_report.resend":
+      return d.resent
+        ? describeSend("the booking report email", d.status, { email: true })
+        : { title: "Didn't resend the booking report email", detail: d.status === "accepted" ? "SendGrid already accepted this report." : "The previous attempt is still in progress.", tone: "info" };
+    case "booking_number.assign_failed":
+      return { title: "BOB couldn't assign a booking number", detail: `${d.appointmentId ? `Booking ${d.appointmentId} stayed confirmed. ` : ""}A later backfill can fill the number.`, tone: "attention" };
     case "widget.minimized":
       return { title: "Customer minimized the chat window", tone: "info" };
     case "widget.expanded":

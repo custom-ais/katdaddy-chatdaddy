@@ -3,6 +3,15 @@
 import { reportProviderUsage } from './provider-usage.mjs';
 export const mailbox = value => typeof value === 'string' && value.length <= 254 && /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?\.[a-zA-Z]{2,}$/.test(value);
 const failure = (code, message, uncertain = false) => Object.assign(new Error(message), { code, uncertain });
+const summarizeProviderBody = (text, key) => {
+  let summary = String(text || '').replace(/\s+/g, ' ').trim();
+  if (key) summary = summary.split(key).join('[redacted]');
+  summary = summary
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\bSG\.[A-Za-z0-9._-]{10,}\b/g, '[redacted]')
+    .replace(/[A-Za-z0-9_.-]{32,}/g, '[hidden]');
+  return summary.slice(0, 300);
+};
 
 export function createSendGrid({ env = process.env, fetchImpl = fetch, recordUsage } = {}) {
   const key = String(env.SENDGRID_API_KEY || '').trim();
@@ -41,8 +50,14 @@ export function createSendGrid({ env = process.env, fetchImpl = fetch, recordUsa
       throw failure('SENDGRID_UNCERTAIN', 'Email acceptance could not be confirmed. Do not automatically retry.', true);
     }
     if (response?.status !== 202) {
-      if (response?.status >= 400 && response.status < 500) throw failure('SENDGRID_REJECTED', 'The email provider rejected this request.');
-      throw failure('SENDGRID_UNCERTAIN', 'Email acceptance could not be confirmed. Do not automatically retry.', true);
+      let bodySummary = '';
+      try { bodySummary = summarizeProviderBody(await response.text(), key); } catch { /* HTTP status is enough if the body cannot be read. */ }
+      const error = response?.status >= 400 && response.status < 500
+        ? failure('SENDGRID_REJECTED', 'The email provider rejected this request.')
+        : failure('SENDGRID_UNCERTAIN', 'Email acceptance could not be confirmed. Do not automatically retry.', true);
+      error.httpStatus = Number.isInteger(response?.status) ? response.status : null;
+      if (bodySummary) error.bodySummary = bodySummary;
+      throw error;
     }
     // Do not parse error bodies or expose provider-echoed credentials/payload.
     let messageId = null;
@@ -53,7 +68,7 @@ export function createSendGrid({ env = process.env, fetchImpl = fetch, recordUsa
     // The API accepts one recipient per request here. Subscription and overage
     // charges are determined by the account's plan and are absent from this response.
     await reportProviderUsage(recordUsage, 'sendgrid', 'email', { requests: 1, emails: 1 });
-    return { messageId, status: 'accepted' };
+    return { messageId, status: 'accepted', httpStatus: 202 };
   }
   return { configured, sendEmail };
 }
