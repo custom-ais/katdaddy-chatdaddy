@@ -38,7 +38,7 @@ npm test
 ## Deploy (Vercel)
 
 Vite build to `dist/`, one function at `api/bob.mjs`. Copy `.env.example` for the variables to set.
-The database is the `bob` schema in Supabase (apply with `npm run db:schema`, which prints the SQL), reached with `NEXT_PUBLIC_SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`. Jobber tokens are stored in `public.chatdaddy_jobber_tokens` (`supabase/chatdaddy_jobber_tokens.sql`).
+The database is the `bob` schema in Supabase (apply with `npm run db:schema`, which prints the SQL), reached with `NEXT_PUBLIC_SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`. Jobber tokens stay readable in `public.chatdaddy_jobber_tokens` (`supabase/chatdaddy_jobber_tokens.sql`). After the additive Wave 1 migration (`supabase/wave1_tenants_jobber_connections.sql`) and `JOBBER_TOKEN_ENCRYPTION_KEY` are in place, tokens are also stored encrypted per tenant in `bob.jobber_connections`.
 Jobber redirect URI: `<app url>/api/jobber/callback`.
 
 ### Optional Jobber Client Hub link
