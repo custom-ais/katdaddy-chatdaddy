@@ -242,7 +242,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
     await store.log("booking_report.result", details, { level: result?.status === "accepted" ? "info" : "warning" }).catch(() => {});
     return result;
   };
-  const sendBookingReport = async (appointment, config) => {
+  const sendBookingReport = async (appointment, config, attempt = null) => {
     try {
       const to = bookingReportTo();
       if (!to) return { status: "skipped", reason: "recipient_off" };
@@ -260,7 +260,10 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
       return await deliverEmailOnce({ store, kind: "booking_report", id: current.id, to, clock,
         enabled: true, configured: true,
         message: bookingReportEmail(current, totals, config),
-        sendEmail: async ({ to: recipient, ...content }) => sendgrid.sendEmail(recipient, content),
+        sendEmail: async ({ to: recipient, ...content }) => {
+          if (attempt) attempt.sent = true;
+          return sendgrid.sendEmail(recipient, content);
+        },
       });
     } catch (error) {
       const result = {
@@ -1868,14 +1871,18 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
             await record(req, "booking_report.resend", { appointmentId: id, status: "accepted", resent: false });
             return send(200, { appointmentId: id, resent: false, result: prior });
           }
-          if (prior?.status === "attempting") {
+          const attemptAt = Number(prior?.at);
+          const staleAttempt = prior?.status === "attempting" && (!Number.isFinite(attemptAt) || clock() - attemptAt > 10 * 60_000);
+          if (prior?.status === "attempting" && !staleAttempt) {
+            await record(req, "booking_report.resend", { appointmentId: id, status: "attempting", resent: false });
             return send(200, { appointmentId: id, resent: false, result: prior });
           }
           if (prior) await store.kvDel(key);
-          const result = await logBookingReportResult(id, await sendBookingReport(appointment, await store.config()));
+          const attempt = { sent: false };
+          const result = await logBookingReportResult(id, await sendBookingReport(appointment, await store.config(), attempt));
           const stored = await store.kvGet(key);
-          await record(req, "booking_report.resend", { appointmentId: id, status: stored?.status || result?.status || "unknown", resent: stored?.status === "accepted" || result?.status === "accepted" });
-          return send(200, { appointmentId: id, resent: Boolean(stored) && stored.status !== prior?.status, result: stored || result });
+          await record(req, "booking_report.resend", { appointmentId: id, status: stored?.status || result?.status || "unknown", resent: attempt.sent });
+          return send(200, { appointmentId: id, resent: attempt.sent, result: stored || result });
         }
         if(pathname==='/api/admin/owner-sms-consent'&&['GET','POST'].includes(method)) {
           if(method==='GET')return send(200,await ownerConsent.snapshot());

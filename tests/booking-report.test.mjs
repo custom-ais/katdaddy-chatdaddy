@@ -413,6 +413,64 @@ test("resend refuses without admin auth, retries an unaccepted report, and no-op
   void auth;
 });
 
+test("resend refuses a fresh attempting claim and recovers a stale or untimestamped one", async (t) => {
+  const sendgrid = mailer();
+  const h = await harness(t, { sendgrid, env: { BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });
+  const booked = await h.book("cleaning");
+  assert.equal(booked.status, 201, JSON.stringify(booked.data));
+  const id = booked.data.receipt.id;
+  const key = `email-notification:booking_report:${id}`;
+  const { master } = await masterSession(h);
+  const reportCalls = () => reports(sendgrid).length;
+  assert.equal(reportCalls(), 1);
+
+  await h.store.kvSet(key, { status: "attempting", kind: "booking_report", recordId: id, at: h.now(), delivery: "not_confirmed" });
+  const fresh = await h.call("/api/admin/booking-report/resend", { method: "POST", cookie: master, body: { appointmentId: id } });
+  assert.equal(fresh.status, 200, JSON.stringify(fresh.data));
+  assert.equal(fresh.data.resent, false);
+  assert.equal(fresh.data.result.status, "attempting");
+  assert.equal(reportCalls(), 1, "a fresh in-flight claim is not retried");
+
+  await h.store.kvSet(key, { status: "attempting", kind: "booking_report", recordId: id, at: h.now() - 10 * 60_000 - 1, delivery: "not_confirmed" });
+  const stale = await h.call("/api/admin/booking-report/resend", { method: "POST", cookie: master, body: { appointmentId: id } });
+  assert.equal(stale.status, 200, JSON.stringify(stale.data));
+  assert.equal(stale.data.resent, true);
+  assert.equal(stale.data.result.status, "accepted");
+  assert.equal(reportCalls(), 2, "an attempting claim older than 10 minutes is cleared and resent");
+
+  await h.store.kvSet(key, { status: "attempting", kind: "booking_report", recordId: id, delivery: "not_confirmed" });
+  const untimestamped = await h.call("/api/admin/booking-report/resend", { method: "POST", cookie: master, body: { appointmentId: id } });
+  assert.equal(untimestamped.status, 200, JSON.stringify(untimestamped.data));
+  assert.equal(untimestamped.data.resent, true);
+  assert.equal(untimestamped.data.result.status, "accepted");
+  assert.equal(reportCalls(), 3, "an attempting claim with no timestamp is treated as stale");
+});
+
+test("resent is true when a resend reaches SendGrid even if the provider rejects it", async (t) => {
+  const sendgrid = {
+    configured: true,
+    calls: [],
+    async sendEmail(to, message) {
+      sendgrid.calls.push({ to, ...message });
+      if (to === "bookings@custom-ais.com") {
+        throw Object.assign(new Error("The email provider rejected this request."), { code: "SENDGRID_REJECTED", uncertain: false, httpStatus: 403, bodySummary: "forbidden sender" });
+      }
+      return { status: "accepted", messageId: `m-${sendgrid.calls.length}`, httpStatus: 202 };
+    },
+  };
+  const h = await harness(t, { sendgrid, env: { BOOKING_EMAIL_PROVIDER: "sendgrid", BOOKING_REPORT_EMAIL: undefined } });
+  const booked = await h.book("cleaning");
+  assert.equal(booked.status, 201, JSON.stringify(booked.data));
+  const id = booked.data.receipt.id;
+  const { master } = await masterSession(h);
+  const resent = await h.call("/api/admin/booking-report/resend", { method: "POST", cookie: master, body: { appointmentId: id } });
+  assert.equal(resent.status, 200, JSON.stringify(resent.data));
+  assert.equal(resent.data.resent, true);
+  assert.equal(resent.data.result.status, "rejected");
+  assert.equal(resent.data.result.providerStatus, 403);
+  assert.equal(sendgrid.calls.filter((c) => c.to === "bookings@custom-ais.com").length, 2);
+});
+
 test("only the Master Admin can send a test report, and it says whether SendGrid accepted it", async (t) => {
   const password = "Synthetic-local-account-password-2026";
   const sendgrid = mailer();
