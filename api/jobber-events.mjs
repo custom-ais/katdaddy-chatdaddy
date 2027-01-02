@@ -1,5 +1,6 @@
 import { waitUntil } from '@vercel/functions';
 import { verifyJobberWebhook } from '../server/jobber-cancellations.mjs';
+import { handleJobberAppDisconnect } from '../server/jobber-disconnect.mjs';
 import { isReadOnlyPreview } from '../server/preview.mjs';
 
 // The Web Request handler preserves the original bytes for Jobber's HMAC. Acknowledge
@@ -19,7 +20,11 @@ export function webhookHandler({env=process.env, runtime=async () => (await impo
         chunks.push(chunk);
       }
       const event = verifyJobberWebhook(Buffer.concat(chunks),request.headers,env);
-      if (event) {
+      if (event?.topic === 'APP_DISCONNECT') {
+        const {store} = await runtime();
+        if (!store) throw Object.assign(new Error('Jobber disconnect storage is unavailable.'), {status:503});
+        await handleJobberAppDisconnect({store, env, event});
+      } else if (event) {
         const {cancellationSync} = await runtime();
         const key = await cancellationSync.enqueue(event);
         background(cancellationSync.processEvent(key).catch(() => console.warn('[jobber] Queued cancellation check will retry.')));

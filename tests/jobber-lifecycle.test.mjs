@@ -85,6 +85,7 @@ function signed(topic, itemId, occurredAt = "2026-12-03T17:00:00.000Z") {
 test("webhook allowlist accepts cancellation and lifecycle topics and ignores unknown topics", () => {
   assert.deepEqual([...cancellationTopics], ["JOB_DESTROY", "VISIT_DESTROY", "JOB_CLOSED", "VISIT_UPDATE"]);
   assert.deepEqual([...lifecycleTopics], ["VISIT_COMPLETE", "JOB_UPDATE", "INVOICE_CREATE", "INVOICE_UPDATE", "INVOICE_DESTROY"]);
+  assert.equal(jobberWebhookTopics.includes("APP_DISCONNECT"), true);
   for (const topic of jobberWebhookTopics) {
     const itemId = topic.startsWith("INVOICE_") ? "inv-1" : topic.startsWith("VISIT_") ? "visit-1" : "job-1";
     assert.equal(signed(topic, itemId).topic, topic);

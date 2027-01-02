@@ -5,6 +5,7 @@ import { abortableWait, currentMaintenanceDeadline, maintenanceRequestSignal, re
 import { decryptJobberToken, encryptJobberToken, isEncryptedJobberToken, jobberTokenEncryptionKey } from "./jobber-token-crypto.mjs";
 import { DVS_TENANT_ID, isSentinelJobberAccountId, jobberRefreshLockKey } from "./tenant-schema.mjs";
 import { backfillJobberConnection, tenantSchemaReady } from "./tenants.mjs";
+import { clearJobberReconnectRequired, isRevokedJobberCredential, jobberReconnectRequired } from "./jobber-disconnect.mjs";
 import { isCodeVerifier } from "./jobber-pkce.mjs";
 
 export { jobberRefreshLockKey };
@@ -77,9 +78,14 @@ export function tokenStoreFor(store, table = "chatdaddy_jobber_tokens", { env = 
     return Number.isFinite(parsed) ? parsed : 0;
   };
   const loadLegacy = async () => {
-    if (!(await hasTable())) return kv.load();
+    if (!(await hasTable())) {
+      const cached = await kv.load();
+      return cached?.refreshToken ? cached : null;
+    }
     const [row] = await q(`select access_token, refresh_token, expires_at, updated_at from public.${table} where id=1`);
-    return row ? { accessToken: row.access_token, refreshToken: row.refresh_token, expiresAt: row.expires_at ? savedAtMs(row.expires_at) : 0, savedAt: savedAtMs(row.updated_at), jobberAccountId: jobberAccountId || null } : null;
+    // A kept id=1 row with null tokens is disconnected, not a usable credential.
+    if (!row?.refresh_token || !row?.access_token) return null;
+    return { accessToken: row.access_token, refreshToken: row.refresh_token, expiresAt: row.expires_at ? savedAtMs(row.expires_at) : 0, savedAt: savedAtMs(row.updated_at), jobberAccountId: jobberAccountId || null };
   };
   const saveLegacy = async (t) => {
     if (!(await hasTable())) return kv.save(t);
@@ -91,7 +97,12 @@ export function tokenStoreFor(store, table = "chatdaddy_jobber_tokens", { env = 
   };
   const clearLegacy = async () => {
     if (!(await hasTable())) return kv.clear();
-    await q(`delete from public.${table} where id=1`);
+    // Keep the rollback row. Null tokens mean disconnected for this build and for
+    // a previous build that still reads id=1.
+    await q(
+      `insert into public.${table}(id,access_token,refresh_token,expires_at,updated_at) values(1,null,null,null,now())
+       on conflict (id) do update set access_token=null, refresh_token=null, expires_at=null, updated_at=now()`,
+    );
   };
 
   const connectionWhere = () => jobberAccountId
@@ -147,6 +158,16 @@ export function tokenStoreFor(store, table = "chatdaddy_jobber_tokens", { env = 
       if (await connectionsReady()) {
         if (tenantId === DVS_TENANT_ID) await backfillJobberConnection(store.db, { env, table, tenantId });
         const current = await loadConnection();
+        // A disconnected connection must not revive the legacy id=1 row. While DVS is
+        // connected, cutover may still adopt a newer legacy token.
+        if (!current) {
+          const where = connectionWhere();
+          const [row] = await q(
+            `select disconnected_at, refresh_token from bob.jobber_connections where ${where.sql}`,
+            where.params,
+          );
+          if (row && (row.disconnected_at || !row.refresh_token)) return null;
+        }
         // During cutover an old instance still writes the legacy id=1 row. If that
         // row is newer, adopt it so the new path uses the rotated refresh token.
         if (tenantId === DVS_TENANT_ID) {
@@ -190,6 +211,8 @@ export function tokenStoreFor(store, table = "chatdaddy_jobber_tokens", { env = 
            where ${where.sql}`,
           where.params,
         );
+        // DVS still dual-writes the legacy row while connected. After disconnect,
+        // neutralize that row so a leftover token cannot keep the app "connected".
         if (tenantId === DVS_TENANT_ID) await clearLegacy();
         return;
       }
@@ -268,7 +291,11 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
       ...(currentMaintenanceDeadline() ? {} : { signal: AbortSignal.timeout(20_000) }),
     });
     const json = await response.json().catch(() => ({}));
+    const detail = `${json.error || ""} ${json.error_description || ""} ${typeof json === "object" ? "" : json}`.trim();
     if (!response.ok || !json.access_token) {
+      if (isRevokedJobberCredential(detail) || isRevokedJobberCredential(JSON.stringify(json))) {
+        throw Object.assign(new Error("Jobber token revoked"), { code: "JOBBER_TOKEN_REVOKED" });
+      }
       throw new Error(`Jobber token request failed (${response.status}) ${json.error_description || json.error || ""}`.trim());
     }
     return {
@@ -293,6 +320,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
     if (typeof beforeSave === "function") await beforeSave();
     await store.kvSet("client-hub:connection-epoch", randomUUID());
     await tokenStore.save(tokens);
+    await clearJobberReconnectRequired(store);
     forgetTokens();
     await bindConnectedAccount();
     return tokens;
@@ -303,12 +331,72 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
   const loadTokens = () => oncePerRequest(tokensMemoKey, () => tokenStore.load());
   const forgetTokens = () => forgetPerRequest(tokensMemoKey);
   const connected = async () => appConfigured && Boolean((await loadTokens())?.refreshToken);
-  const disconnect = async () => {
-    await store.kvSet("client-hub:connection-epoch", randomUUID());
+
+  async function revokeLocalTokens(source) {
+    const current = await loadTokens().catch(() => null);
+    const account = current?.jobberAccountId || jobberAccountId || (await tokenStore.accountKey?.()) || null;
+    console.warn("jobber.token_revoked", JSON.stringify({ tenantId, jobberAccountId: account, source }));
+    try { await store.audit?.("jobber.token_revoked", account || "jobber"); } catch { /* audit is optional in tests */ }
+    try { await store.kvSet("jobber:reconnect-required", { at: Date.now(), tenantId, jobberAccountId: account }); } catch { /* health flag is optional */ }
     await tokenStore.clear();
     forgetTokens();
     usersCache = null;
+  }
+
+  const disconnect = async () => {
+    const current = await loadTokens();
+    let jobberNotified = false;
+    let jobberError = null;
+    if (current?.accessToken) {
+      try {
+        const response = await fetchImpl(GRAPHQL_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${current.accessToken}`,
+            "Content-Type": "application/json",
+            "X-JOBBER-GRAPHQL-VERSION": cfg.version,
+          },
+          body: JSON.stringify({
+            query: `mutation BobAppDisconnect { appDisconnect { app { name author } userErrors { message } } }`,
+          }),
+          signal: AbortSignal.timeout(20_000),
+        });
+        const text = await response.text().catch(() => "");
+        let json = null;
+        try { json = JSON.parse(text); } catch { /* Jobber may return a plain 401 body. */ }
+        const userErrors = json?.data?.appDisconnect?.userErrors;
+        if (response.ok && Array.isArray(userErrors) && userErrors.length === 0 && json?.data?.appDisconnect) {
+          jobberNotified = true;
+        } else {
+          jobberError = response.status === 401 || isRevokedJobberCredential(text) ? "unauthorized" : "jobber_disconnect_failed";
+        }
+      } catch {
+        jobberError = "jobber_disconnect_failed";
+      }
+    }
+    await store.kvSet("client-hub:connection-epoch", randomUUID());
+    await tokenStore.clear();
+    try { await store.kvSet("jobber:reconnect-required", { at: Date.now(), tenantId, jobberAccountId: current?.jobberAccountId || jobberAccountId || null }); } catch { /* optional */ }
+    forgetTokens();
+    usersCache = null;
+    return { disconnected: true, jobberNotified, reconnectRequired: true, ...(jobberError ? { jobberError } : {}) };
   };
+
+  async function connectionHealth() {
+    const tokens = await loadTokens();
+    const live = Boolean(tokens?.refreshToken);
+    let reconnectRequired = !live && await jobberReconnectRequired(store);
+    if (!live && !reconnectRequired) {
+      try {
+        const table = env.JOBBER_TOKEN_TABLE || "chatdaddy_jobber_tokens";
+        if (/^[a-z_][a-z0-9_]*$/.test(table)) {
+          const [row] = await store.db.query(`select refresh_token from public.${table} where id=1`);
+          if (row && !row.refresh_token) reconnectRequired = true;
+        }
+      } catch { /* missing legacy table is not a reconnect signal */ }
+    }
+    return { connected: appConfigured && live, reconnectRequired };
+  }
 
   // Calls that find the token expiring at the same moment (a calendar read and a request read run
   // side by side) share one renewal. They used to queue on the lock, each waiting 600 ms. The lock
@@ -365,6 +453,12 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
           await tokenStore.save({ ...tokens, jobberAccountId: latest.jobberAccountId || current.jobberAccountId || jobberAccountId || null });
           forgetTokens();
           return tokens;
+        } catch (error) {
+          if (error?.code === "JOBBER_TOKEN_REVOKED") {
+            await revokeLocalTokens("refresh");
+            throw new JobberNotConnected();
+          }
+          throw error;
         } finally {
           await store.unlock(lockKey);
         }
@@ -417,9 +511,17 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
         }
         throw unsure(new Error(`Jobber request failed: ${error.message}`));
       }
-      if (response.status === 401 && attempt === 1) {
-        token = await accessToken(true);
-        continue;
+      if (response.status === 401) {
+        const unauthorized = await response.text().catch(() => "");
+        if (isRevokedJobberCredential(unauthorized)) {
+          await revokeLocalTokens("api");
+          throw new JobberNotConnected();
+        }
+        if (attempt === 1) {
+          token = await accessToken(true);
+          continue;
+        }
+        throw new Error("Jobber HTTP 401");
       }
       const json = await response.json().catch(() => null);
       if (json === null) {
@@ -449,6 +551,10 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
         throw response.status >= 500 ? unsure(error) : error;
       }
       if (json.errors?.length) {
+        if (isRevokedJobberCredential(json.errors.map((entry) => entry?.message).join(" "))) {
+          await revokeLocalTokens("api");
+          throw new JobberNotConnected();
+        }
         if (!mutation && partialRead) return partialRead(json.data, json.errors);
         throw unsure(new Error(`Jobber: ${json.errors[0].message}`));
       }
@@ -1169,6 +1275,7 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
     exchangeCode,
     connected,
     disconnect,
+    connectionHealth,
     gql,
     readVisits,
     readAssessments,

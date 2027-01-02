@@ -35,14 +35,14 @@ function fixture(initial = []) {
 test("production reuses exact matches, leaves other subscriptions intact and updates once per Arizona day", async () => {
   const other = sub("JOB_DESTROY", "https://different.example/hook");
   const { options, calls, subscriptions } = fixture([other, sub("VISIT_DESTROY"), sub("UNRELATED")]);
-  assert.deepEqual(await ensure(options), { status: "ready", created: ["JOB_DESTROY", "JOB_CLOSED", "VISIT_UPDATE", "VISIT_COMPLETE", "JOB_UPDATE", "INVOICE_CREATE", "INVOICE_UPDATE", "INVOICE_DESTROY"], reused: ["VISIT_DESTROY"] });
-  assert.deepEqual(calls, ["list", "JOB_DESTROY", "JOB_CLOSED", "VISIT_UPDATE", "VISIT_COMPLETE", "JOB_UPDATE", "INVOICE_CREATE", "INVOICE_UPDATE", "INVOICE_DESTROY"]);
+  assert.deepEqual(await ensure(options), { status: "ready", created: ["JOB_DESTROY", "JOB_CLOSED", "VISIT_UPDATE", "VISIT_COMPLETE", "JOB_UPDATE", "INVOICE_CREATE", "INVOICE_UPDATE", "INVOICE_DESTROY", "APP_DISCONNECT"], reused: ["VISIT_DESTROY"] });
+  assert.deepEqual(calls, ["list", "JOB_DESTROY", "JOB_CLOSED", "VISIT_UPDATE", "VISIT_COMPLETE", "JOB_UPDATE", "INVOICE_CREATE", "INVOICE_UPDATE", "INVOICE_DESTROY", "APP_DISCONNECT"]);
   assert.ok(subscriptions.includes(other));
   assert.equal((await ensure(options)).cached, true);
-  assert.equal(calls.length, 9);
+  assert.equal(calls.length, 10);
   const nextDay = { ...options, clock: () => Date.parse("2026-12-03T18:00:00Z") };
   assert.deepEqual((await ensure(nextDay)).created, []);
-  assert.equal(calls.length, 10);
+  assert.equal(calls.length, 11);
 });
 
 test("untrusted destinations and non-production environments cannot create Jobber subscriptions", async () => {
@@ -86,7 +86,7 @@ test("missing permissions or an incomplete list prevents creation, and retries r
     return response;
   } }), /Response lost/);
   assert.deepEqual((await ensure(options)).reused, ["JOB_DESTROY"]);
-  assert.deepEqual(calls, ["list", "JOB_DESTROY", "list", "VISIT_DESTROY", "JOB_CLOSED", "VISIT_UPDATE", "VISIT_COMPLETE", "JOB_UPDATE", "INVOICE_CREATE", "INVOICE_UPDATE", "INVOICE_DESTROY"]);
+  assert.deepEqual(calls, ["list", "JOB_DESTROY", "list", "VISIT_DESTROY", "JOB_CLOSED", "VISIT_UPDATE", "VISIT_COMPLETE", "JOB_UPDATE", "INVOICE_CREATE", "INVOICE_UPDATE", "INVOICE_DESTROY", "APP_DISCONNECT"]);
 });
 
 test("existing subscriptions on later pages are reused, excluding user or other-account subscriptions", async () => {
@@ -105,5 +105,5 @@ test("existing subscriptions on later pages are reused, excluding user or other-
     return { account: { id: "A" }, webhookSubscriptions: { nodes, pageInfo: { hasNextPage: first, endCursor: first ? "next" : null } } };
   };
   assert.deepEqual((await ensure({ ...options, gql })).reused, ["JOB_CLOSED"]);
-  assert.deepEqual(writes, ["JOB_DESTROY", "VISIT_DESTROY", "VISIT_UPDATE", "VISIT_COMPLETE", "JOB_UPDATE", "INVOICE_CREATE", "INVOICE_UPDATE", "INVOICE_DESTROY"]);
+  assert.deepEqual(writes, ["JOB_DESTROY", "VISIT_DESTROY", "VISIT_UPDATE", "VISIT_COMPLETE", "JOB_UPDATE", "INVOICE_CREATE", "INVOICE_UPDATE", "INVOICE_DESTROY", "APP_DISCONNECT"]);
 });

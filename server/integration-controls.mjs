@@ -46,7 +46,7 @@ function wrap(provider, choose) {
  */
 export function controlProviders({ controls, jobber, geo, twilio, sendgrid }) {
   const jobberOut = wrap(jobber, (key, fn) => {
-    if (['authorizeUrl', 'disconnect', 'accountIdentityRevision', 'diagnostics', 'health'].includes(key)) return fn;
+    if (['authorizeUrl', 'disconnect', 'connectionHealth', 'accountIdentityRevision', 'diagnostics', 'health'].includes(key)) return fn;
     if (key === 'connected') return async (...args) => await controls.enabled('jobber') ? fn(...args) : false;
     return async (...args) => { await controls.requireEnabled('jobber'); return fn(...args); };
   });

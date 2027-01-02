@@ -435,7 +435,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
       accounts: await integrationAccounts?.snapshot() || {},
       observed: await connectionHealth?.snapshot() || {},
       clientHub: await clientHub.snapshot(),
-      jobber: { enabled: enabled(c, 'jobber'), appConfigured: jobber.appConfigured, connected: enabled(c, 'jobber') && await jobber.connected() },
+      jobber: { enabled: enabled(c, 'jobber'), appConfigured: jobber.appConfigured, connected: enabled(c, 'jobber') && await jobber.connected(), reconnectRequired: Boolean((await jobber.connectionHealth?.())?.reconnectRequired) },
       verification: { enabled: enabled(c, 'verification'), provider: useTwilioVerify ? 'twilio' : 'none', configured: useTwilioVerify && Boolean(twilio?.verifyConfigured), channels: useTwilioVerify ? ['sms', 'email'] : [] },
       sms: { enabled: enabled(c, 'sms'), provider: useTwilioSms ? 'twilio' : 'none', configured: useTwilioSms && Boolean(twilio?.messagingConfigured), virtualPhone: useTwilioSms && virtualPhone },
       email: { enabled: enabled(c, 'email'), provider: useEmailProvider ? emailProvider : 'none', configured: useEmailProvider && Boolean(sendgrid?.configured), deliveryVerified: false },
@@ -2032,10 +2032,18 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
           return await beginJobberOAuth();
         }
         if (method === "POST" && pathname === "/api/admin/jobber/disconnect") {
+          await rate(req, "jobber-disconnect", 5, 60_000);
           await clientHub.invalidate();
-          await jobber.disconnect();
+          const result = await jobber.disconnect() || {};
           await store.audit("jobber.disconnected", "jobber");
-          return send(200, await snapshot());
+          const snap = await snapshot();
+          return send(200, {
+            ...snap,
+            disconnected: result.disconnected !== false,
+            jobberNotified: Boolean(result.jobberNotified),
+            reconnectRequired: result.reconnectRequired !== false,
+            ...(result.jobberError ? { jobberError: result.jobberError } : {}),
+          });
         }
         if (method === "GET" && pathname === "/api/admin/jobber/users") {
           try {

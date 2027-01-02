@@ -2,7 +2,8 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 export const cancellationTopics = Object.freeze(["JOB_DESTROY", "VISIT_DESTROY", "JOB_CLOSED", "VISIT_UPDATE"]);
 export const lifecycleTopics = Object.freeze(["VISIT_COMPLETE", "JOB_UPDATE", "INVOICE_CREATE", "INVOICE_UPDATE", "INVOICE_DESTROY"]);
-export const jobberWebhookTopics = Object.freeze([...cancellationTopics, ...lifecycleTopics]);
+export const disconnectTopics = Object.freeze(["APP_DISCONNECT"]);
+export const jobberWebhookTopics = Object.freeze([...cancellationTopics, ...lifecycleTopics, ...disconnectTopics]);
 const topics = new Set(jobberWebhookTopics);
 const cancellationTopicSet = new Set(cancellationTopics);
 const badRequest = (status, message) => Object.assign(new Error(message), { status });
@@ -29,8 +30,10 @@ export function verifyJobberWebhook(rawBuffer, headers, env) {
   if (!event || !validId(event.topic)) throw badRequest(400, "Invalid Jobber webhook event.");
   if (!topics.has(event.topic)) return null;
   const occurredAt = isoTime(event.occurredAt ?? event.occuredAt);
-  if (![event.accountId, event.itemId, event.appId].every(validId) || !occurredAt) throw badRequest(400, "Incomplete Jobber webhook event.");
-  return { topic: event.topic, appId: event.appId, accountId: event.accountId, itemId: event.itemId, occurredAt };
+  // APP_DISCONNECT identifies the Jobber account; itemId is unused and may be absent.
+  const ids = event.topic === "APP_DISCONNECT" ? [event.accountId, event.appId] : [event.accountId, event.itemId, event.appId];
+  if (!ids.every(validId) || !occurredAt) throw badRequest(400, "Incomplete Jobber webhook event.");
+  return { topic: event.topic, appId: event.appId, accountId: event.accountId, itemId: event.itemId ?? null, occurredAt };
 }
 
 function eligible(appointment) {
