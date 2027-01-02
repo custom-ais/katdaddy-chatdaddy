@@ -49,7 +49,7 @@ async function masterSession(h) {
   return { master: login.cookie, member: member.cookie, ownerId: claim.user.id };
 }
 
-async function seedAppointment(h, { id, accountId = 'ACCOUNT-A', status = 'cancelled' } = {}) {
+async function seedAppointment(h, { id, accountId = 'ACCOUNT-A', notInAccounts, status = 'cancelled' } = {}) {
   await h.store.insertAppointment({
     id,
     source: 'ai_bot',
@@ -68,7 +68,13 @@ async function seedAppointment(h, { id, accountId = 'ACCOUNT-A', status = 'cance
     package: 'Premium 1-2-3',
     cancellationSource: status === 'cancelled' ? 'jobber' : undefined,
     cancellationEmailStatus: status === 'cancelled' ? 'failed_or_uncertain' : undefined,
-    jobber: { ...(accountId ? { accountId } : {}), jobId: 'JOB-' + id, jobNumber: 4411, visitId: 'VIS-' + id },
+    jobber: {
+      ...(accountId ? { accountId } : {}),
+      ...(notInAccounts ? { notInAccounts } : {}),
+      jobId: 'JOB-' + id,
+      jobNumber: 4411,
+      visitId: 'VIS-' + id,
+    },
     revision: 1,
   });
 }
@@ -400,6 +406,28 @@ test('sanitizer removes QA leaked addresses and secrets and keeps earlier masks'
   assert.match(sanitizeEmailError('quoted local "Jane Doe"@example.test bounced'), /\[email\]/);
   assert.match(sanitizeEmailError('peer user@[IPv6:::1] refused'), /\[email\]/);
   assert.doesNotMatch(sanitizeEmailError('peer user@[IPv6:::1] refused'), /IPv6|::1/);
+
+  const basic = sanitizeEmailError('provider said Authorization: Basic dXNlcjpwYXNz');
+  assert.equal(basic.includes('dXNlcjpwYXNz'), false);
+  assert.match(basic, /Authorization: Basic \[redacted\]/);
+  const appPassword = sanitizeEmailError('login GMAIL_SMTP_APP_PASSWORD=abcd efgh ijkl mnop\nprovider timeout');
+  assert.equal(appPassword.includes('abcd'), false);
+  assert.equal(appPassword.includes('efgh'), false);
+  assert.equal(appPassword.includes('mnop'), false);
+  assert.match(appPassword, /GMAIL_SMTP_APP_PASSWORD=\[redacted\]/);
+  assert.match(appPassword, /provider timeout/);
+  const quotedPassword = sanitizeEmailError('login password="abcd efgh" leftover');
+  assert.equal(quotedPassword.includes('abcd'), false);
+  assert.match(quotedPassword, /password="\[redacted\]"/);
+  assert.match(quotedPassword, /leftover/);
+  const encoded = sanitizeEmailError('bounce user%40example.com and jane%2Btag%40example.com');
+  assert.equal(encoded.includes('user%40example.com'), false);
+  assert.equal(encoded.includes('jane%2Btag%40example.com'), false);
+  assert.equal(encoded.includes('example.com'), false);
+  const idn = sanitizeEmailError('bounce josé@exämple.com');
+  assert.equal(idn.includes('josé@exämple.com'), false);
+  assert.equal(idn.includes('exämple.com'), false);
+  assert.match(idn, /\[email\]/);
 });
 
 test('list and resend responses sanitize stored and provider errors', async (t) => {
@@ -482,4 +510,61 @@ test('disconnected Jobber with no last bound account lists only no-account rows'
   const blocked = await h.call('/api/admin/unconfirmed-emails/resend', { method: 'POST', cookie: h.master, body: { id: claimKey('booking_cancelled', 'DVS-BOUND') } });
   assert.equal(blocked.status, 404);
   assert.equal(h.sendgrid.messages.length, 0);
+});
+
+async function assertOutOfScope(h, key) {
+  const listed = await h.call('/api/admin/unconfirmed-emails', { cookie: h.master });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listedIds(listed.data).includes(key), false);
+  const before = await h.count('audit');
+  const resent = await h.call('/api/admin/unconfirmed-emails/resend', { method: 'POST', cookie: h.master, body: { id: key } });
+  assert.equal(resent.status, 404);
+  assert.equal(resent.data.error, 'Unconfirmed email not found.');
+  const handled = await h.call('/api/admin/unconfirmed-emails/handle', { method: 'POST', cookie: h.master, body: { id: key } });
+  assert.equal(handled.status, 404);
+  assert.equal(h.sendgrid.messages.length, 0);
+  assert.equal(await h.count('audit'), before);
+  assert.equal((await h.store.kvGet(key)).status, 'failed_or_uncertain');
+}
+
+test('disconnected last-bound account excludes a notInAccounts row for that account', async (t) => {
+  const h = await setup(t);
+  await seedAppointment(h, { id: 'DVS-NOTIN', accountId: null, notInAccounts: ['ACCOUNT-A'] });
+  const key = claimKey('booking_cancelled', 'DVS-NOTIN');
+  await putClaim(h, { kind: 'booking_cancelled', recordId: 'DVS-NOTIN', status: 'failed_or_uncertain', at: h.now() - 60_000 });
+  await h.store.kvSet('jobber:account', { id: 'ACCOUNT-A', name: 'Test Vent Co' });
+  h.jobber.isConnected = false;
+  await assertOutOfScope(h, key);
+});
+
+test('disconnected with no last-bound account excludes any notInAccounts row', async (t) => {
+  const h = await setup(t);
+  await seedAppointment(h, { id: 'DVS-NOTIN', accountId: null, notInAccounts: ['ACCOUNT-A'] });
+  const key = claimKey('booking_cancelled', 'DVS-NOTIN');
+  await putClaim(h, { kind: 'booking_cancelled', recordId: 'DVS-NOTIN', status: 'failed_or_uncertain', at: h.now() - 60_000 });
+  h.jobber.isConnected = false;
+  await assertOutOfScope(h, key);
+});
+
+test('disconnected last-bound account keeps a notInAccounts row for a different account', async (t) => {
+  const h = await setup(t);
+  await seedAppointment(h, { id: 'DVS-OTHERNOTE', accountId: null, notInAccounts: ['ACCOUNT-A'] });
+  const key = claimKey('booking_cancelled', 'DVS-OTHERNOTE');
+  await putClaim(h, { kind: 'booking_cancelled', recordId: 'DVS-OTHERNOTE', status: 'failed_or_uncertain', at: h.now() - 60_000 });
+  await h.store.kvSet('jobber:account', { id: 'ACCOUNT-B', name: 'Other Vent Co' });
+  h.jobber.isConnected = false;
+  const listed = await h.call('/api/admin/unconfirmed-emails', { cookie: h.master });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.deepEqual(listedIds(listed.data), [key]);
+  const handled = await h.call('/api/admin/unconfirmed-emails/handle', { method: 'POST', cookie: h.master, body: { id: key } });
+  assert.equal(handled.status, 200, JSON.stringify(handled.data));
+  assert.equal((await h.store.kvGet(key)).handled_by, h.ownerId);
+});
+
+test('connected account excludes a row whose notInAccounts includes it', async (t) => {
+  const h = await setup(t);
+  await seedAppointment(h, { id: 'DVS-NOTIN', accountId: null, notInAccounts: ['ACCOUNT-A'] });
+  const key = claimKey('booking_cancelled', 'DVS-NOTIN');
+  await putClaim(h, { kind: 'booking_cancelled', recordId: 'DVS-NOTIN', status: 'failed_or_uncertain', at: h.now() - 60_000 });
+  await assertOutOfScope(h, key);
 });

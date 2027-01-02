@@ -37,26 +37,31 @@ export function maskRecipient(value) {
   return '***';
 }
 
-const SECRET_KEY = '(?:api[_-]?key|apikey|authorization|password|passwd|pass|secret|token|key|[A-Za-z][A-Za-z0-9]*_(?:PASS|PASSWORD|SECRET|TOKEN|KEY))';
+const SECRET_KEY = '(?:api[_-]?key|apikey|password|passwd|pass|secret|token|key|[A-Za-z][A-Za-z0-9_]*_(?:PASS|PASSWORD|SECRET|TOKEN|KEY))';
+const AUTH_SCHEME = '(?:Basic|Bearer|Digest|Token|NTLM|Negotiate|[A-Za-z][A-Za-z0-9._-]*)';
 
 function redactCredentials(text) {
   const quoted = (quote) => `${quote}(?:\\\\.|[^${quote}\\\\])*${quote}`;
   return text
+    .replace(new RegExp(`\\b(Authorization)\\s*:\\s*(${AUTH_SCHEME})\\s+([^\\r\\n]+)`, 'gi'), '$1: $2 [redacted]')
+    .replace(/\b(Basic|Bearer|Digest|Token|NTLM|Negotiate)\s+[A-Za-z0-9+/=._~-]+/gi, '$1 [redacted]')
     .replace(new RegExp(`"(${SECRET_KEY})"\\s*:\\s*${quoted('"')}`, 'gi'), '"$1":"[redacted]"')
     .replace(new RegExp(`'(${SECRET_KEY})'\\s*:\\s*${quoted("'")}`, 'gi'), "'$1':'[redacted]'")
     .replace(new RegExp(`\\b(${SECRET_KEY})\\s*=\\s*${quoted('"')}`, 'gi'), '$1="[redacted]"')
     .replace(new RegExp(`\\b(${SECRET_KEY})\\s*=\\s*${quoted("'")}`, 'gi'), "$1='[redacted]'")
-    .replace(new RegExp(`\\b(${SECRET_KEY})\\s*=\\s*([^\\s&"',}]+)`, 'gi'), '$1=[redacted]')
-    .replace(new RegExp(`\\b(${SECRET_KEY})\\s*:\\s*(${quoted('"')}|${quoted("'")}|[^\\s,;}]+)`, 'gi'), '$1: [redacted]');
+    .replace(new RegExp(`\\b(${SECRET_KEY})\\s*=\\s*(?!["'])[^\\r\\n]+`, 'gi'), '$1=[redacted]')
+    .replace(new RegExp(`\\b(${SECRET_KEY})\\s*:\\s*(?:${quoted('"')}|${quoted("'")})`, 'gi'), '$1: [redacted]')
+    .replace(new RegExp(`\\b(${SECRET_KEY})\\s*:\\s*(?!["'])[^\\r\\n]+`, 'gi'), '$1: [redacted]');
 }
 
 export function sanitizeEmailError(value) {
   let text = sanitizeDiagnostic(value);
   text = text.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[address]');
-  text = redactCredentials(text);
+  text = text.split(/\r?\n/).map((line) => redactCredentials(line)).join('\n');
   text = text.replace(/"[^"\r\n]*"@[^\s,;]+/g, '[email]');
   text = text.replace(/\b[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@\[[^\]\s]+\]/gi, '[email]');
-  text = text.replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[email]');
+  text = text.replace(/[\p{L}\p{N}._%+-]+%40[\p{L}\p{N}.-]+\.[\p{L}]{2,}/giu, '[email]');
+  text = text.replace(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/giu, '[email]');
   text = text.replace(/\b(?:SG|sk|rk|pk)[._-][A-Za-z0-9._-]{8,}\b/g, '[redacted]');
   text = text.replace(/(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}\b/g, (match) => {
     const digits = match.replace(/\D/g, '');
@@ -65,13 +70,30 @@ export function sanitizeEmailError(value) {
   return text.replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
-/** One tenant rule for list, resend, and handle. Connected accounts hide other Jobber accounts.
- * Disconnected, only appointments with no recorded account, or the last bound account, stay in scope. */
+function recordedAccountId(appointment) {
+  return typeof appointment?.jobber?.accountId === 'string' ? appointment.jobber.accountId.trim() : '';
+}
+
+function notInAccounts(appointment) {
+  const list = appointment?.jobber?.notInAccounts;
+  return Array.isArray(list) ? list.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim()) : [];
+}
+
+/** One tenant rule for list, resend, and handle. Connected accounts hide other Jobber accounts
+ * and rows marked not in the connected account. Disconnected, last-bound and unmarked rows stay in scope. */
 export function unconfirmedEmailInScope(appointment, scope) {
-  const recorded = typeof appointment?.jobber?.accountId === 'string' ? appointment.jobber.accountId.trim() : '';
-  if (scope?.id) return !inOtherAccount(appointment, scope);
-  if (!recorded) return true;
-  return Boolean(scope?.lastBoundId) && recorded === scope.lastBoundId;
+  const recorded = recordedAccountId(appointment);
+  const excluded = notInAccounts(appointment);
+  if (scope?.id) {
+    if (excluded.includes(scope.id)) return false;
+    return !inOtherAccount(appointment, scope);
+  }
+  const lastBoundId = typeof scope?.lastBoundId === 'string' ? scope.lastBoundId.trim() : '';
+  if (lastBoundId) {
+    if (recorded) return recorded === lastBoundId;
+    return !excluded.includes(lastBoundId);
+  }
+  return !recorded && excluded.length === 0;
 }
 
 function parseClaimKey(key) {
