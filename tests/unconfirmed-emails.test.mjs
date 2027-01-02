@@ -68,7 +68,7 @@ async function seedAppointment(h, { id, accountId = 'ACCOUNT-A', status = 'cance
     package: 'Premium 1-2-3',
     cancellationSource: status === 'cancelled' ? 'jobber' : undefined,
     cancellationEmailStatus: status === 'cancelled' ? 'failed_or_uncertain' : undefined,
-    jobber: { accountId, jobId: 'JOB-' + id, jobNumber: 4411, visitId: 'VIS-' + id },
+    jobber: { ...(accountId ? { accountId } : {}), jobId: 'JOB-' + id, jobNumber: 4411, visitId: 'VIS-' + id },
     revision: 1,
   });
 }
@@ -357,4 +357,129 @@ test('admin UI source includes the exact resend warning and never says claim', a
 
 test('lifecycle email kinds stay in the unconfirmed set', () => {
   assert.deepEqual(kinds, ['booking_cancelled', 'booking_rescheduled', 'booking_completed', 'booking_invoiced']);
+});
+
+const leaked = [
+  '"quoted"@example.test',
+  'user@[127.0.0.1]',
+  'pass=letmein',
+  'SMTP_PASS=letmein2',
+  'password: hunter2',
+];
+
+function assertNoLeak(cleaned, secrets) {
+  for (const secret of secrets) assert.equal(cleaned.includes(secret), false, `${secret} leaked in ${cleaned}`);
+}
+
+test('sanitizer removes QA leaked addresses and secrets and keeps earlier masks', () => {
+  for (const sample of leaked) {
+    const cleaned = sanitizeEmailError(`provider rejected the send for ${sample} after timeout`);
+    assertNoLeak(cleaned, [sample, 'example.test', '127.0.0.1', 'letmein', 'letmein2', 'hunter2']);
+  }
+  assert.match(sanitizeEmailError('login failed password: hunter2'), /password: \[redacted\]/);
+  assert.match(sanitizeEmailError('smtp SMTP_PASS=letmein2'), /SMTP_PASS=\[redacted\]/);
+  assert.match(sanitizeEmailError('auth pass=letmein'), /pass=\[redacted\]/);
+
+  const regressions = [
+    ['plus address', 'bounce for jane+tag@example.test', ['jane+tag@example.test', 'jane+tag']],
+    ['uppercase address', 'bounce for JANE@EXAMPLE.TEST', ['JANE@EXAMPLE.TEST', 'EXAMPLE.TEST']],
+    ['plus one phone', 'call +1 (602) 555-0199', ['602', '555-0199', '5550199']],
+    ['dotted phone', 'call 602.555.0142', ['602.555.0142', '6025550142']],
+    ['compact phone', 'call (602)555-0177', ['555-0177', '6025550177']],
+    ['bare phone', 'call 6025550123', ['6025550123']],
+    ['bearer', 'Authorization Bearer tok_live_abc123', ['tok_live_abc123']],
+    ['sendgrid key', 'key SG.abcdefghijklmnopqrstuvwxyz', ['SG.abcdefghijklmnopqrstuvwxyz']],
+    ['smtp url', 'dial smtp://mailer:s3cret@smtp.example.test:587 failed', ['s3cret', 'smtp://', 'mailer:s3cret']],
+    ['password equals', 'login password=opensesame', ['opensesame']],
+  ];
+  for (const [name, input, secrets] of regressions) {
+    const cleaned = sanitizeEmailError(input);
+    assertNoLeak(cleaned, secrets);
+    if (name.includes('phone')) assert.match(cleaned, /\*\*\*-\*\*\*-\d{4}/);
+  }
+  assert.match(sanitizeEmailError('quoted local "Jane Doe"@example.test bounced'), /\[email\]/);
+  assert.match(sanitizeEmailError('peer user@[IPv6:::1] refused'), /\[email\]/);
+  assert.doesNotMatch(sanitizeEmailError('peer user@[IPv6:::1] refused'), /IPv6|::1/);
+});
+
+test('list and resend responses sanitize stored and provider errors', async (t) => {
+  const dirty = 'SendGrid failed "quoted"@example.test user@[127.0.0.1] pass=letmein SMTP_PASS=letmein2 password: hunter2 jane+tag@example.test JANE@EXAMPLE.TEST +1 (602) 555-0199 Bearer tok_live_abc123 SG.abcdefghijklmnopqrstuvwxyz smtp://mailer:s3cret@smtp.example.test password=opensesame';
+  const h = await setup(t);
+  await seedAppointment(h, { id: 'DVS-DIRTY' });
+  const key = claimKey('booking_cancelled', 'DVS-DIRTY');
+  await putClaim(h, {
+    kind: 'booking_cancelled',
+    recordId: 'DVS-DIRTY',
+    status: 'failed_or_uncertain',
+    at: h.now() - 60_000,
+    extra: { lastError: dirty, providerError: dirty },
+  });
+  const listed = await h.call('/api/admin/unconfirmed-emails', { cookie: h.master });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listed.data.items.length, 1);
+  assertNoLeak(listed.data.items[0].lastError, ['"quoted"@example.test', 'example.test', '127.0.0.1', 'letmein', 'letmein2', 'hunter2', 'jane+tag', 'JANE@EXAMPLE', '555-0199', 'tok_live_abc123', 'SG.abcdefghijklmnopqrstuvwxyz', 's3cret', 'opensesame']);
+
+  h.sendgrid.sendEmail = async () => {
+    const error = new Error(dirty);
+    error.code = 'SENDGRID_UNCERTAIN';
+    error.uncertain = true;
+    throw error;
+  };
+  const resent = await h.call('/api/admin/unconfirmed-emails/resend', { method: 'POST', cookie: h.master, body: { id: key } });
+  assert.equal(resent.status, 200, JSON.stringify(resent.data));
+  assert.equal(resent.data.resent, false);
+  const stored = await h.store.kvGet(key);
+  const blob = JSON.stringify({ listed: listed.data, resent: resent.data, stored });
+  assertNoLeak(blob, ['"quoted"@example.test', 'letmein', 'letmein2', 'hunter2', 'jane+tag@example.test', 'tok_live_abc123', 'SG.abcdefghijklmnopqrstuvwxyz', 's3cret', 'opensesame', '555-0199']);
+  assert.match(String(resent.data.error || ''), /\[email\]|\[redacted\]|\[address\]|\*\*\*-\*\*\*-0199/);
+});
+
+test('disconnected Jobber fails closed except no-account and last-bound rows', async (t) => {
+  const h = await setup(t);
+  await seedAppointment(h, { id: 'DVS-BOUND', accountId: 'ACCOUNT-A' });
+  await seedAppointment(h, { id: 'DVS-OTHER', accountId: 'ACCOUNT-B' });
+  await seedAppointment(h, { id: 'DVS-NONE', accountId: null });
+  const bound = claimKey('booking_cancelled', 'DVS-BOUND');
+  const other = claimKey('booking_cancelled', 'DVS-OTHER');
+  const none = claimKey('booking_cancelled', 'DVS-NONE');
+  await putClaim(h, { kind: 'booking_cancelled', recordId: 'DVS-BOUND', status: 'failed_or_uncertain', at: h.now() - 60_000 });
+  await putClaim(h, { kind: 'booking_cancelled', recordId: 'DVS-OTHER', status: 'failed_or_uncertain', at: h.now() - 50_000 });
+  await putClaim(h, { kind: 'booking_cancelled', recordId: 'DVS-NONE', status: 'failed_or_uncertain', at: h.now() - 40_000 });
+  await h.store.kvSet('jobber:account', { id: 'ACCOUNT-A', name: 'Test Vent Co' });
+  h.jobber.isConnected = false;
+
+  const listed = await h.call('/api/admin/unconfirmed-emails', { cookie: h.master });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.deepEqual(listedIds(listed.data).sort(), [bound, none].sort());
+
+  const before = await h.count('audit');
+  const blocked = await h.call('/api/admin/unconfirmed-emails/resend', { method: 'POST', cookie: h.master, body: { id: other } });
+  assert.equal(blocked.status, 404);
+  assert.equal(blocked.data.error, 'Unconfirmed email not found.');
+  assert.equal(h.sendgrid.messages.length, 0);
+  assert.equal(await h.count('audit'), before);
+  const blockedHandle = await h.call('/api/admin/unconfirmed-emails/handle', { method: 'POST', cookie: h.master, body: { id: other } });
+  assert.equal(blockedHandle.status, 404);
+  assert.equal((await h.store.kvGet(other)).status, 'failed_or_uncertain');
+
+  const resent = await h.call('/api/admin/unconfirmed-emails/resend', { method: 'POST', cookie: h.master, body: { id: bound } });
+  assert.equal(resent.status, 200, JSON.stringify(resent.data));
+  assert.equal(resent.data.resent, true);
+  const handled = await h.call('/api/admin/unconfirmed-emails/handle', { method: 'POST', cookie: h.master, body: { id: none } });
+  assert.equal(handled.status, 200, JSON.stringify(handled.data));
+});
+
+test('disconnected Jobber with no last bound account lists only no-account rows', async (t) => {
+  const h = await setup(t);
+  await seedAppointment(h, { id: 'DVS-BOUND', accountId: 'ACCOUNT-A' });
+  await seedAppointment(h, { id: 'DVS-NONE', accountId: null });
+  await putClaim(h, { kind: 'booking_cancelled', recordId: 'DVS-BOUND', status: 'failed_or_uncertain', at: h.now() - 60_000 });
+  await putClaim(h, { kind: 'booking_cancelled', recordId: 'DVS-NONE', status: 'failed_or_uncertain', at: h.now() - 40_000 });
+  h.jobber.isConnected = false;
+  const listed = await h.call('/api/admin/unconfirmed-emails', { cookie: h.master });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.deepEqual(listedIds(listed.data), [claimKey('booking_cancelled', 'DVS-NONE')]);
+  const blocked = await h.call('/api/admin/unconfirmed-emails/resend', { method: 'POST', cookie: h.master, body: { id: claimKey('booking_cancelled', 'DVS-BOUND') } });
+  assert.equal(blocked.status, 404);
+  assert.equal(h.sendgrid.messages.length, 0);
 });

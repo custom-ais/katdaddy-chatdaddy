@@ -37,17 +37,41 @@ export function maskRecipient(value) {
   return '***';
 }
 
+const SECRET_KEY = '(?:api[_-]?key|apikey|authorization|password|passwd|pass|secret|token|key|[A-Za-z][A-Za-z0-9]*_(?:PASS|PASSWORD|SECRET|TOKEN|KEY))';
+
+function redactCredentials(text) {
+  const quoted = (quote) => `${quote}(?:\\\\.|[^${quote}\\\\])*${quote}`;
+  return text
+    .replace(new RegExp(`"(${SECRET_KEY})"\\s*:\\s*${quoted('"')}`, 'gi'), '"$1":"[redacted]"')
+    .replace(new RegExp(`'(${SECRET_KEY})'\\s*:\\s*${quoted("'")}`, 'gi'), "'$1':'[redacted]'")
+    .replace(new RegExp(`\\b(${SECRET_KEY})\\s*=\\s*${quoted('"')}`, 'gi'), '$1="[redacted]"')
+    .replace(new RegExp(`\\b(${SECRET_KEY})\\s*=\\s*${quoted("'")}`, 'gi'), "$1='[redacted]'")
+    .replace(new RegExp(`\\b(${SECRET_KEY})\\s*=\\s*([^\\s&"',}]+)`, 'gi'), '$1=[redacted]')
+    .replace(new RegExp(`\\b(${SECRET_KEY})\\s*:\\s*(${quoted('"')}|${quoted("'")}|[^\\s,;}]+)`, 'gi'), '$1: [redacted]');
+}
+
 export function sanitizeEmailError(value) {
   let text = sanitizeDiagnostic(value);
   text = text.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[address]');
+  text = redactCredentials(text);
+  text = text.replace(/"[^"\r\n]*"@[^\s,;]+/g, '[email]');
+  text = text.replace(/\b[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@\[[^\]\s]+\]/gi, '[email]');
   text = text.replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[email]');
   text = text.replace(/\b(?:SG|sk|rk|pk)[._-][A-Za-z0-9._-]{8,}\b/g, '[redacted]');
-  text = text.replace(/\b(?:api[_-]?key|token|secret|password|authorization)=([^&\s]+)/gi, '[redacted]');
   text = text.replace(/(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}\b/g, (match) => {
     const digits = match.replace(/\D/g, '');
     return digits.length >= 10 ? `***-***-${digits.slice(-4)}` : match;
   });
   return text.replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
+/** One tenant rule for list, resend, and handle. Connected accounts hide other Jobber accounts.
+ * Disconnected, only appointments with no recorded account, or the last bound account, stay in scope. */
+export function unconfirmedEmailInScope(appointment, scope) {
+  const recorded = typeof appointment?.jobber?.accountId === 'string' ? appointment.jobber.accountId.trim() : '';
+  if (scope?.id) return !inOtherAccount(appointment, scope);
+  if (!recorded) return true;
+  return Boolean(scope?.lastBoundId) && recorded === scope.lastBoundId;
 }
 
 function parseClaimKey(key) {
@@ -180,6 +204,18 @@ export function createUnconfirmedEmails({
     try { return (await jobber?.connectedAccount?.()) || null; } catch { return null; }
   }
 
+  async function scopeAccount() {
+    const connected = await currentAccount();
+    if (connected?.id) return { id: connected.id };
+    try {
+      const saved = await store.kvGet('jobber:account');
+      const lastBoundId = typeof saved?.id === 'string' ? saved.id.trim() : '';
+      return { id: null, lastBoundId: lastBoundId || null };
+    } catch {
+      return { id: null, lastBoundId: null };
+    }
+  }
+
   async function ownerRecipient() {
     const [master] = await store.db.query("select email from bob.auth_users where role='master' and status='active' limit 1");
     const email = typeof master?.email === 'string' ? master.email.trim().toLowerCase() : '';
@@ -195,8 +231,8 @@ export function createUnconfirmedEmails({
     const appointmentId = appointmentIdFromRecord(parsed.kind, claim.recordId || parsed.recordId);
     const appointment = await store.appointment(appointmentId);
     if (!appointment || appointment.source !== 'ai_bot') throw missing();
-    const account = await currentAccount();
-    if (inOtherAccount(appointment, account)) throw missing();
+    const account = await scopeAccount();
+    if (!unconfirmedEmailInScope(appointment, account)) throw missing();
     return { parsed, claim, appointment, appointmentId };
   }
 
@@ -217,7 +253,7 @@ export function createUnconfirmedEmails({
 
   async function list() {
     const now = clock();
-    const account = await currentAccount();
+    const account = await scopeAccount();
     const recipient = await ownerRecipient();
     const rows = await store.db.query(
       `select key, value from bob.kv
@@ -234,7 +270,7 @@ export function createUnconfirmedEmails({
       if (!parsed) continue;
       const appointmentId = appointmentIdFromRecord(parsed.kind, claim.recordId || parsed.recordId);
       const appointment = await store.appointment(appointmentId);
-      if (!appointment || appointment.source !== 'ai_bot' || inOtherAccount(appointment, account)) continue;
+      if (!appointment || appointment.source !== 'ai_bot' || !unconfirmedEmailInScope(appointment, account)) continue;
       items.push(publicRow(row.key, claim, appointment, recipient));
     }
     items.sort((a, b) => (a.firstAttemptAt || 0) - (b.firstAttemptAt || 0) || a.id.localeCompare(b.id));
