@@ -5,6 +5,7 @@ import { abortableWait, currentMaintenanceDeadline, maintenanceRequestSignal, re
 import { decryptJobberToken, encryptJobberToken, isEncryptedJobberToken, jobberTokenEncryptionKey } from "./jobber-token-crypto.mjs";
 import { DVS_TENANT_ID, isSentinelJobberAccountId, jobberRefreshLockKey } from "./tenant-schema.mjs";
 import { backfillJobberConnection, tenantSchemaReady } from "./tenants.mjs";
+import { isCodeVerifier } from "./jobber-pkce.mjs";
 
 export { jobberRefreshLockKey };
 // Jobber GraphQL integration for BOB the Booking Bot (Jobber app: "BOB the Booking Bot").
@@ -278,8 +279,18 @@ export function createJobber({ store, env = process.env, fetchImpl = fetch, tena
     };
   }
 
-  async function exchangeCode(code) {
-    const tokens = await postToken({ grant_type: "authorization_code", code, redirect_uri: cfg.redirectUri });
+  async function exchangeCode(code, { codeVerifier, beforeSave } = {}) {
+    if (codeVerifier != null && !isCodeVerifier(codeVerifier)) {
+      throw new Error("Jobber token exchange requires a PKCE code verifier.");
+    }
+    const tokens = await postToken({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: cfg.redirectUri,
+      ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
+    });
+    if (codeVerifier && !tokens.refreshToken) throw new Error("Jobber token exchange did not return a refresh token.");
+    if (typeof beforeSave === "function") await beforeSave();
     await store.kvSet("client-hub:connection-epoch", randomUUID());
     await tokenStore.save(tokens);
     forgetTokens();

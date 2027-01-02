@@ -30,7 +30,7 @@ import { approvalPolicy } from "./approval-policy.mjs";
 import { isVerificationCode } from "../shared/verification-code.mjs";
 import { isIP } from "node:net";
 import { distanceMiles, validPoint } from "../shared/coverage.mjs";
-import { randomBytes, createHash, scryptSync, timingSafeEqual, createHmac } from "node:crypto";
+import { randomBytes, randomUUID, createHash, scryptSync, timingSafeEqual, createHmac } from "node:crypto";
 import {
   DEFAULT_CONFIG, INITIAL_FAQS, bookingQuote, travelFeeFor, validateContact,
   validateConfig, normalizePhone, properName, isBookable, BUNDLE_PRICE_CENTS, phoenixDate, areaFor, drivingAreaFor, money,
@@ -53,6 +53,11 @@ import { billingStatementCsv, setBookingStatus } from './billing-statement.mjs';
 import { createCancellationSync } from './cancellation-sync.mjs';
 import { accountMatch, inOtherAccount, accountSwitchedAt, inboxInOtherAccount } from "./jobber-account.mjs";
 import { confirmationEmail, confirmationSms, approvalRequestText, afterHoursRequestSms, afterHoursRequestEmail } from "./messages.mjs";
+import {
+  JOBBER_OAUTH_COOKIE, JOBBER_OAUTH_START, generateCodeVerifier, codeChallengeS256, isCodeVerifier,
+  signOAuthCookie, readOAuthCookie, oauthCookieHeader, clearOAuthCookieHeader, oauthStateTtlMs, oauthCookieSecret,
+  authorizeUrlWithPkce,
+} from "./jobber-pkce.mjs";
 
 /** What a reply showed besides its text: the buttons offered and any package cards. */
 const shownWith = (result) => {
@@ -81,14 +86,30 @@ class HttpError extends Error {
 const fail = (status, message, extra) => {
   throw new HttpError(status, message, extra);
 };
-const cookie = (req, name) => {
+const cookieValues = (req, name) => {
   try {
-    return decodeURIComponent(
-      (req.headers.cookie || "").split(";").map((x) => x.trim()).find((x) => x.startsWith(name + "="))?.slice(name.length + 1) || "",
-    );
+    return (req.headers.cookie || "").split(";").map((x) => x.trim()).filter((x) => x.startsWith(name + "=")).map((x) => decodeURIComponent(x.slice(name.length + 1))).filter(Boolean);
   } catch {
-    return "";
+    return [];
   }
+};
+const cookie = (req, name) => cookieValues(req, name)[0] || "";
+const ADMIN_COOKIE_PATH = "/api";
+const LEGACY_ADMIN_COOKIE_PATH = "/api/admin";
+const adminCookieSecure = (publicOrigin, env) => (publicOrigin.startsWith("https:") || env.VERCEL ? "; Secure" : "");
+const adminSessionCookies = (name, token, { publicOrigin, env }) => {
+  const secure = adminCookieSecure(publicOrigin, env);
+  return [
+    `${name}=${token}; HttpOnly; SameSite=Lax; Path=${ADMIN_COOKIE_PATH}; Max-Age=28800${secure}`,
+    ...["bob_admin", "bob_user"].map((cookieName) => `${cookieName}=; HttpOnly; SameSite=Lax; Path=${LEGACY_ADMIN_COOKIE_PATH}; Max-Age=0${secure}`),
+  ];
+};
+const clearAdminSessionCookies = ({ publicOrigin, env }) => {
+  const secure = adminCookieSecure(publicOrigin, env);
+  return ["bob_admin", "bob_user"].flatMap((name) => [
+    `${name}=; HttpOnly; SameSite=Lax; Path=${ADMIN_COOKIE_PATH}; Max-Age=0${secure}`,
+    `${name}=; HttpOnly; SameSite=Lax; Path=${LEGACY_ADMIN_COOKIE_PATH}; Max-Age=0${secure}`,
+  ]);
 };
 async function readBody(req) {
   if (!(req.headers["content-type"] || "").startsWith("application/json")) fail(415, "Send JSON data.");
@@ -325,14 +346,24 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
   const admin = async (req) => {
     req.adminAuthMode = await adminAuth.mode();
     if (req.adminAuthMode === 'named') {
-      const raw = cookie(req, 'bob_user');
-      req.adminPrincipal = await adminAuth.authenticate(raw);
-      return digest(raw);
+      for (const raw of cookieValues(req, 'bob_user')) {
+        try {
+          req.adminPrincipal = await adminAuth.authenticate(raw);
+          return digest(raw);
+        } catch (error) {
+          if (error.status !== 401) throw error;
+        }
+      }
+      fail(401, "Please sign in to your account.");
     }
-    const token = digest(cookie(req, "bob_admin"));
-    if (!(await store.isAdmin(token))) fail(401, "Please sign in to the management dashboard.");
-    req.adminPrincipal = { id: 'legacy', name: 'Shared administrator', role: 'legacy', permissions: [] };
-    return token;
+    for (const raw of cookieValues(req, "bob_admin")) {
+      const token = digest(raw);
+      if (await store.isAdmin(token)) {
+        req.adminPrincipal = { id: 'legacy', name: 'Shared administrator', role: 'legacy', permissions: [] };
+        return token;
+      }
+    }
+    fail(401, "Please sign in to the management dashboard.");
   };
   const session = async (req) => {
     const token = digest(req.headers["x-bob-session"]);
@@ -1683,33 +1714,87 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         return send(201, { request: { id: request.id, status: "submitted" } });
       }
 
-      // ---- Jobber OAuth callback (public, state-checked) -----------------------------
-      if (method === "GET" && pathname === "/api/jobber/oauth/start") {
-        res.writeHead(302, { Location: "/admin?tab=settings", "Cache-Control": "no-store" });
+      // ---- Jobber OAuth (PKCE S256; marketplace installs bounce here) ---------------
+      const oauthSecure = publicOrigin.startsWith("https:") || Boolean(env.VERCEL);
+      const redirectOauth = (location, cookies = []) => {
+        res.writeHead(302, { Location: location, "Cache-Control": "no-store", ...(cookies.length ? { "Set-Cookie": cookies } : {}) });
         return res.end();
+      };
+      const beginJobberOAuth = async () => {
+        if (!enabled(await store.config(), "jobber")) fail(409, "Enable Jobber in Connections first.");
+        if (!jobber.appConfigured) fail(400, "Add JOBBER_CLIENT_ID, JOBBER_CLIENT_SECRET and JOBBER_REDIRECT_URI in Vercel first.");
+        const cookieSecret = oauthCookieSecret(env);
+        if (!cookieSecret) fail(400, "Add JOBBER_CLIENT_ID, JOBBER_CLIENT_SECRET and JOBBER_REDIRECT_URI in Vercel first.");
+        const state = secret();
+        const codeVerifier = generateCodeVerifier();
+        const expiresAt = clock() + oauthStateTtlMs();
+        await store.kvSet(`jobber:state:${state}`, {
+          at: clock(),
+          codeVerifier,
+          ...(req.adminPrincipal.role === "legacy" ? {} : { adminSessionReference: adminAuth.sessionReference(req.adminPrincipal) }),
+        }, 600);
+        const cookie = oauthCookieHeader({
+          value: signOAuthCookie({ state, expiresAt, secret: cookieSecret }),
+          maxAge: 600,
+          secure: oauthSecure,
+        });
+        return redirectOauth(authorizeUrlWithPkce(jobber.authorizeUrl(state), codeChallengeS256(codeVerifier)), [cookie]);
+      };
+      if (method === "GET" && pathname === JOBBER_OAUTH_START) {
+        try {
+          await admin(req);
+        } catch (error) {
+          if (error.status === 401) return redirectOauth("/admin?tab=settings");
+          throw error;
+        }
+        req.adminPermissionPath = "/api/admin/jobber/connect";
+        req.adminPermissionMethod = "GET";
+        requireAdminRoute(req.adminPrincipal, "GET", req.adminPermissionPath);
+        return await beginJobberOAuth();
       }
       if (method === "GET" && (pathname === "/api/jobber/callback" || pathname === "/api/jobber/oauth/callback")) {
-        const state = url.searchParams.get("state") || "", code = url.searchParams.get("code") || "";
+        const states = url.searchParams.getAll("state"), codes = url.searchParams.getAll("code");
+        const state = states.length === 1 ? states[0] : "", code = codes.length === 1 ? codes[0] : "";
+        const clearCookie = clearOAuthCookieHeader({ secure: oauthSecure });
+        const bounceToStart = () => redirectOauth(JOBBER_OAUTH_START, [clearCookie]);
+        if (code && (!state || states.length !== 1 || codes.length !== 1)) return bounceToStart();
+        const saved = state ? await rawStore.kvGet(`jobber:state:${state}`) : null;
+        if (code && !saved) {
+          const replayed = state && (await rawStore.kvGet(`jobber:state-used:${state}`));
+          if (replayed) return redirectOauth("/admin?jobber=failed", [clearCookie]);
+          return bounceToStart();
+        }
+        const cookieSecret = oauthCookieSecret(env);
+        const cookieState = readOAuthCookie(cookie(req, JOBBER_OAUTH_COOKIE), { secret: cookieSecret, now: clock() });
+        if (code && (!cookieState || cookieState.state !== state || !isCodeVerifier(saved?.codeVerifier))) {
+          return bounceToStart();
+        }
         const ok = state && code && (await rawStore.consumeKv(`jobber:state:${state}`));
+        if (ok) await rawStore.kvSet(`jobber:state-used:${state}`, { at: clock() }, 600);
         let result = "failed";
-        if (ok) {
+        if (ok && isCodeVerifier(ok.codeVerifier) && cookieState?.state === state) {
           try {
-            if (await adminAuth.mode() === 'named') {
-              req.adminPrincipal = await adminAuth.authenticateReference(ok.adminSessionReference);
-              req.adminPermissionPath = '/api/admin/jobber/connect';
-              req.adminPermissionMethod = 'GET';
-              requireAdminRoute(req.adminPrincipal, 'GET', req.adminPermissionPath);
-            } else if (ok.adminSessionReference) fail(401, 'The management session is no longer active.');
+            const recheckJobberConnectAdmin = async () => {
+              if (await adminAuth.mode() === 'named') {
+                req.adminPrincipal = await adminAuth.authenticateReference(ok.adminSessionReference);
+                req.adminPermissionPath = '/api/admin/jobber/connect';
+                req.adminPermissionMethod = 'GET';
+                requireAdminRoute(req.adminPrincipal, 'GET', req.adminPermissionPath);
+                req.adminPrincipal = await adminAuth.revalidate(req.adminPrincipal);
+              } else if (ok.adminSessionReference) fail(401, 'The management session is no longer active.');
+            };
+            await recheckJobberConnectAdmin();
             await clientHub.invalidate();
-            await jobber.exchangeCode(code);
+            if (!enabled(await store.config(), "jobber")) fail(409, "Enable Jobber in Connections first.");
+            await recheckJobberConnectAdmin();
+            await jobber.exchangeCode(code, { codeVerifier: ok.codeVerifier, beforeSave: recheckJobberConnectAdmin });
             await store.audit("jobber.connected", "jobber");
             result = "connected";
-          } catch (error) {
-            console.error("[jobber callback]", error.message);
+          } catch {
+            console.error("[jobber callback] authorization failed");
           }
         }
-        res.writeHead(302, { Location: `/admin?jobber=${result}`, "Cache-Control": "no-store" });
-        return res.end();
+        return redirectOauth(`/admin?jobber=${result}`, [clearCookie]);
       }
 
       // ---- management --------------------------------------------------------------
@@ -1749,8 +1834,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         if (await adminAuth.mode() === 'named' || Object.prototype.hasOwnProperty.call(body, 'email')) {
           if (!await rawStore.rateHit(`named-account-login:${digest(String(body.email || '').trim().toLowerCase())}`, 8, 900_000)) fail(429, 'Too many requests. Please try again shortly.');
           const result = await adminAuth.login(body);
-          const secure = publicOrigin.startsWith('https:') || env.VERCEL ? '; Secure' : '';
-          res.setHeader('Set-Cookie', `bob_user=${result.token}; HttpOnly; SameSite=Lax; Path=/api/admin; Max-Age=28800${secure}`);
+          res.setHeader("Set-Cookie", adminSessionCookies("bob_user", result.token, { publicOrigin, env }));
           return send(200, { authenticated: !result.pendingCutover, pendingCutover: result.pendingCutover, principal: projectPrincipal(result.principal) });
         }
         const auth = await store.get("auth");
@@ -1762,8 +1846,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         } else if (!safeEqual(digest(body.password), digest(envPassword))) fail(401, "Invalid password.");
         const token = secret();
         await store.addAdmin(digest(token), clock() + 8 * 3_600_000);
-        const secure = publicOrigin.startsWith("https:") || env.VERCEL ? "; Secure" : "";
-        res.setHeader("Set-Cookie", `bob_admin=${token}; HttpOnly; SameSite=Lax; Path=/api/admin; Max-Age=28800${secure}`);
+        res.setHeader("Set-Cookie", adminSessionCookies("bob_admin", token, { publicOrigin, env }));
         return send(200, { authenticated: true });
       }
 
@@ -1898,8 +1981,10 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         }
         if (method === "POST" && pathname === "/api/admin/logout") {
           if (req.adminPrincipal.role === 'legacy') await store.removeAdmin(adminToken);
-          else await adminAuth.logout(cookie(req, 'bob_user'));
-          res.setHeader("Set-Cookie", ["bob_admin=; HttpOnly; SameSite=Lax; Path=/api/admin; Max-Age=0", "bob_user=; HttpOnly; SameSite=Lax; Path=/api/admin; Max-Age=0"]);
+          else {
+            for (const raw of cookieValues(req, 'bob_user')) await adminAuth.logout(raw);
+          }
+          res.setHeader("Set-Cookie", clearAdminSessionCookies({ publicOrigin, env }));
           return send(200, { signedOut: true });
         }
         if (method === "GET" && pathname === "/api/admin/data") {
@@ -1944,12 +2029,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         }
 
         if (method === "GET" && pathname === "/api/admin/jobber/connect") {
-          if (!enabled(await store.config(), 'jobber')) fail(409, 'Enable Jobber in Connections first.');
-          if (!jobber.appConfigured) fail(400, "Add JOBBER_CLIENT_ID, JOBBER_CLIENT_SECRET and JOBBER_REDIRECT_URI in Vercel first.");
-          const state = secret();
-          await store.kvSet(`jobber:state:${state}`, { at: clock(), ...(req.adminPrincipal.role === 'legacy' ? {} : { adminSessionReference: adminAuth.sessionReference(req.adminPrincipal) }) }, 600);
-          res.writeHead(302, { Location: jobber.authorizeUrl(state), "Cache-Control": "no-store" });
-          return res.end();
+          return await beginJobberOAuth();
         }
         if (method === "POST" && pathname === "/api/admin/jobber/disconnect") {
           await clientHub.invalidate();

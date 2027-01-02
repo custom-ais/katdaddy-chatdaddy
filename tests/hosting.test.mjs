@@ -24,7 +24,7 @@ test("Jobber's ChatDaddy redirect path is accepted and requests from other sites
   const h = await harness(t, { env: { NEXT_PUBLIC_APP_URL: "https://katdaddy-bookingbot.vercel.app" } });
   const cb = await h.call("/api/jobber/oauth/callback?state=nope&code=abc");
   assert.equal(cb.status, 302);
-  assert.match(cb.headers.get("location"), /\/admin\?jobber=failed/);
+  assert.equal(cb.headers.get("location"), "/api/jobber/oauth/start");
   const own = await h.call("/api/session", { method: "POST", body: {} });
   assert.equal(own.status, 201);
   const app = await h.call("/api/session", { method: "POST", body: {}, headers: { Origin: "https://katdaddy-bookingbot.vercel.app" } });
