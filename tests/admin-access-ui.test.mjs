@@ -38,7 +38,7 @@ test('initial navigation selects first allowed page while explicit denied and un
 
 test('the API cost and billing reports are available only to a named Master Admin',()=>{
  const master={role:'master'};
- for(const report of ['api-costs','billing']) {
+ for(const report of ['api-costs','billing','unconfirmed-emails']) {
   assert.equal(access.initialAdminTab('?tab='+report,master),report);
   assert.equal(permissions.canViewTab(master,report),true);
   for(const principal of [undefined,{role:'legacy'},member(permissions.PERMISSION_KEYS)]) {

@@ -57,7 +57,7 @@ test('view grants cannot mutate; owner, provider and user operations remain mast
   assert.equal(requireAdminRoute(member('appointments.view','appointments.manage'),'POST','/api/admin/appointments'),true);
   denied(()=>requireAdminRoute(member('appointments.view','appointments.manage'),'POST','/api/admin/appointments/DVS-1/confirmation'));
   assert.equal(requireAdminRoute(member('appointments.view','appointments.send'),'POST','/api/admin/appointments/DVS-1/confirmation'),true);
-  for(const [method,path] of [['GET','/api/admin/owner-sms-consent'],['POST','/api/admin/owner-sms-consent'],['GET','/api/admin/jobber/connect'],['POST','/api/admin/jobber/client-hub'],['POST','/api/admin/connections/refresh'],['GET','/api/admin/export'],['GET','/api/admin/users'],['POST','/api/admin/users/invite'],['PATCH','/api/admin/users/user-1'],['POST','/api/admin/users/user-1/reset-invite'],['POST','/api/admin/invitations/invite-1/revoke']]) {
+  for(const [method,path] of [['GET','/api/admin/owner-sms-consent'],['POST','/api/admin/owner-sms-consent'],['GET','/api/admin/jobber/connect'],['POST','/api/admin/jobber/client-hub'],['POST','/api/admin/connections/refresh'],['GET','/api/admin/export'],['GET','/api/admin/users'],['POST','/api/admin/users/invite'],['PATCH','/api/admin/users/user-1'],['POST','/api/admin/users/user-1/reset-invite'],['POST','/api/admin/invitations/invite-1/revoke'],['GET','/api/admin/unconfirmed-emails'],['POST','/api/admin/unconfirmed-emails/resend'],['POST','/api/admin/unconfirmed-emails/handle']]) {
     denied(()=>requireAdminRoute(member(...PERMISSION_KEYS),method,path));
     assert.equal(requireAdminRoute(master,method,path),true);
   }

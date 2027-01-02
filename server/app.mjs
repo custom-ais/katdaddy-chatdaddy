@@ -21,6 +21,7 @@ import { sanitizeDiagnostic } from "./integration-status.mjs";
 //   → Jobber client + job + visit → only then "confirmed" → selected confirmation provider.
 
 import { deliverEmailOnce } from "./email-notification.mjs";
+import { createUnconfirmedEmails } from "./unconfirmed-emails.mjs";
 import { notifyBookingOwner } from "./owner-notification.mjs";
 import { BOOKING_REPORT_TO, COMMISSION_CENTS, bookingTotals, bookingReportEmail } from "./booking-report.mjs";
 import { reportBookings } from "./report-bookings.mjs";
@@ -221,6 +222,7 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
   const billing = createBillingLedger({ store, jobber, commissionCents, clock });
   const reports = createClientReports({ store, jobber, commissionCents, clock, emailReady, deliverEmail, cronReady: Boolean(env.CRON_SECRET) });
   const jobberSync = cancellationSync || createCancellationSync({ store, jobber, sendgrid, env, clock });
+  const unconfirmedEmails = createUnconfirmedEmails({ store, jobber, sendgrid, env, clock });
   const bookingCycleStartDay = async () => {
     const day = (await store.kvGet("billing:cycle"))?.cycleStartDay;
     return Number.isInteger(day) ? day : 15;
@@ -1786,6 +1788,30 @@ export function createBobHandler({ store, jobber, geo, scheduler, assistant = nu
         }
         if (method === 'POST' && /^\/api\/admin\/invitations\/[^/]+\/revoke$/.test(pathname)) {
           return send(200, await adminAuth.revokeInvite(req.adminPrincipal, decodeURIComponent(pathname.split('/')[4])));
+        }
+        if (method === 'GET' && pathname === '/api/admin/unconfirmed-emails') {
+          return send(200, await unconfirmedEmails.list());
+        }
+        if (method === 'POST' && pathname === '/api/admin/unconfirmed-emails/resend') {
+          await rate(req, 'unconfirmed-email-resend', 10, 600_000);
+          const body = await readBody(req);
+          const id = String(body.id || '').trim();
+          if (!id) fail(400, 'Enter the email id.');
+          try {
+            return send(200, await unconfirmedEmails.resend(id, req.adminPrincipal.id || req.adminPrincipal.role));
+          } catch (error) {
+            fail(error.status || 503, error.status ? error.message : 'The email could not be resent.', error.extra);
+          }
+        }
+        if (method === 'POST' && pathname === '/api/admin/unconfirmed-emails/handle') {
+          const body = await readBody(req);
+          const id = String(body.id || '').trim();
+          if (!id) fail(400, 'Enter the email id.');
+          try {
+            return send(200, await unconfirmedEmails.handle(id, req.adminPrincipal.id || req.adminPrincipal.role));
+          } catch (error) {
+            fail(error.status || 503, error.status ? error.message : 'The email could not be marked as handled.', error.extra);
+          }
         }
         if (method === 'GET' && pathname === '/api/admin/api-costs') {
           return send(200, await store.apiCostsForMonth(url.searchParams.get('month') ?? undefined));

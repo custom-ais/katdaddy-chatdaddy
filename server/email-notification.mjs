@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { currentMaintenanceDeadline, raceDeadline } from './maintenance.mjs';
+import { sanitizeEmailError } from './unconfirmed-emails.mjs';
 const KINDS = new Set(['appointment_confirmed', 'approval_pending', 'booking_report', 'client_report', 'booking_cancelled', 'booking_rescheduled', 'booking_completed', 'booking_invoiced', 'after_hours_request', 'commercial_request']);
 const normalizeRecipient = value => {
   const address = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -10,7 +11,7 @@ const providerDetail = (source) => {
     : Number.isInteger(source?.statusCode) ? source.statusCode
     : Number.isInteger(source?.providerStatus) ? source.providerStatus
     : null;
-  const scrub = (value) => String(value).replace(/\s+/g, ' ').trim().replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/g, '[address]').slice(0, 300);
+  const scrub = (value) => sanitizeEmailError(value);
   const body = typeof source?.bodySummary === 'string' ? scrub(source.bodySummary)
     : typeof source?.providerError === 'string' ? scrub(source.providerError)
     : '';
@@ -65,7 +66,12 @@ export async function deliverEmailOnce({ store, kind, id, to, enabled, configure
     if (response?.status !== 'accepted') return;
     const current = await store.kvGet(key).catch(() => null);
     if (current?.owner === owner && current.status !== 'accepted') {
-      await store.kvSet(key, { ...started, status: 'accepted', messageId: response?.messageId || response?.id || null, ...providerDetail(response) }).catch(() => {});
+      await store.kvSet(key, {
+        ...current,
+        status: 'accepted',
+        messageId: response?.messageId || response?.id || null,
+        ...providerDetail(response),
+      }).catch(() => {});
     }
   }).catch(() => {});
   try { await store.log(`email_notification.${result.status}`, { kind, recordId: id, provider, status: result.status, delivery: result.delivery, ...(result.providerStatus != null ? { providerStatus: result.providerStatus } : {}), ...(result.providerError ? { providerError: result.providerError } : {}) }, { level: result.status === 'accepted' ? 'info' : 'warning' }); } catch {}

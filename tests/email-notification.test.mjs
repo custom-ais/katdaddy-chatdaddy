@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deliverEmailOnce } from '../server/email-notification.mjs';
+import { createMaintenanceDeadline, withMaintenanceDeadline } from '../server/maintenance.mjs';
 function setup() {
   const records = new Map(); let calls = 0;
   const store = { db:{query:async(_sql,[key,record])=>{if(records.has(key))return [];records.set(key,JSON.parse(record));return [{key}];}},kvGet:async key=>records.get(key),kvSet:async(key,value)=>records.set(key,value),log:async()=>{} };
@@ -63,6 +64,27 @@ test('stored provider error summaries scrub URLs',async()=>{
   const result=await deliverEmailOnce(args);
   assert.equal(result.providerError.includes('://'),false);
   assert.match(result.providerError,/\[address\]/);
+});
+
+test('late provider accept keeps handled_by and handled_at', async () => {
+  const h = setup();
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const args = { ...h.args, sendEmail: async () => { await blocked; return { status: 'accepted', messageId: 'late-1' }; } };
+  const deadline = createMaintenanceDeadline({ budgetMs: 30 });
+  const pending = withMaintenanceDeadline(deadline, () => deliverEmailOnce(args));
+  const result = await pending;
+  deadline.dispose();
+  assert.equal(result.status, 'failed_or_uncertain');
+  const key = 'email-notification:appointment_confirmed:appt-1';
+  const failed = await h.args.store.kvGet(key);
+  await h.args.store.kvSet(key, { ...failed, status: 'handled', handled_by: 'owner-1', handled_at: 555 });
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const stored = await h.args.store.kvGet(key);
+  assert.equal(stored.status, 'accepted');
+  assert.equal(stored.handled_by, 'owner-1');
+  assert.equal(stored.handled_at, 555);
 });
 
 test('missing or malformed acceptance never claims delivery or acceptance and never retries',async()=>{
